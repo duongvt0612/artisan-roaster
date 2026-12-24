@@ -17,7 +17,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QTimer  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
-from erp import background, batch as erp_batch, roast_flow, roasters, rounds, weigh_dialog  # noqa: E402,F401
+from erp import background, batch as erp_batch, profiles, roast_flow, roasters, rounds, weigh_dialog  # noqa: E402,F401
+from erp.profiles import StandardProfile  # noqa: E402
 from erp.rounds import ActiveRound, FinishedRound, RoastCommand, RoundInput, StartedRound  # noqa: E402
 
 
@@ -56,8 +57,26 @@ class FakeAw:
     """The few things of Artisan's main window the flow touches."""
 
     def __init__(self, unit:str = 'Kg') -> None:
-        self.qmc = SimpleNamespace(weight=(0.0, 0.0, unit), title='', beans='', flagstart=False, timeindex=[0]*8, roastepoch=1000, ground_color=0)
+        self.qmc = SimpleNamespace(weight=(0.0, 0.0, unit), title='', beans='', flagstart=False, timeindex=[0]*8, roastepoch=1000, ground_color=0,
+                                   background=False, backgroundpath='', hideBgafterprofileload=False, loadalarmsfrombackground=False, setBatchSizeFromBackground=False,
+                                   timealign=MagicMock(), redraw=MagicMock())
+        self.pidcontrol = SimpleNamespace(loadRampSoakFromBackground=False, loadpidfrombackground=False)
         self.messages:list[str] = []
+        self.loadable = True
+        self.options_while_loading:list[bool] = []
+
+    def options(self) -> list[bool]:
+        return [self.qmc.loadalarmsfrombackground, self.qmc.setBatchSizeFromBackground,
+                self.pidcontrol.loadRampSoakFromBackground, self.pidcontrol.loadpidfrombackground]
+
+    def loadbackground(self, filename:str, quiet:bool = True) -> None:  # noqa: ARG002
+        self.options_while_loading = self.options()
+        if self.loadable:  # like Artisan's: a file that cannot be loaded raises nothing and leaves the path alone
+            self.qmc.backgroundpath = filename
+
+    def deleteBackground(self) -> None:  # noqa: N802
+        self.qmc.background = False
+        self.qmc.backgroundpath = ''
 
     def sendmessage(self, text:str) -> None:
         self.messages.append(text)
@@ -75,6 +94,7 @@ class FakeStartDialog:
         self.started = step.get('started')
         self.command = step.get('command')
         self.input_lines = step.get('lines', [])
+        self.profile = step.get('profile')
         self.need_login = bool(step.get('need_login', False))
         self.busy_with_round = bool(step.get('busy', False))
         FakeStartDialog.created.append(self)
@@ -938,3 +958,75 @@ class TestLiveStream:
         roast_flow.live_sample(aw)  # type:ignore[arg-type]
         with patch.object(roast_flow.QTimer, 'singleShot'):
             roast_flow.roast_stopped(aw)  # type:ignore[arg-type]
+
+
+class TestStandardBackground:
+    OURS = '/data/erp_profiles/production/a.alog'
+
+    @pytest.fixture(autouse=True)
+    def _data(self) -> Generator[None, None, None]:
+        with patch.object(profiles, '_data_directory', return_value='/data'):
+            yield
+
+    def _start(self, aw:FakeAw, path:str|None = None) -> bool:
+        profile = StandardProfile(profiles.READY, 1, path) if path else None
+        FakeStartDialog.script = [{**accepted_start(), 'profile': profile}]
+        return start(aw)
+
+    @pytest.mark.parametrize('hide', [False, True])
+    def test_the_standard_becomes_the_visible_background(self, env:Env, hide:bool) -> None:
+        aw = FakeAw()
+        aw.qmc.hideBgafterprofileload = hide
+        aw.qmc.backgroundpath = '/home/mine.alog'
+        assert self._start(aw, self.OURS) is True
+        assert aw.qmc.backgroundpath == self.OURS and aw.qmc.background is True and env.infos == []
+        aw.qmc.timealign.assert_called_once_with(redraw=False)
+        aw.qmc.redraw.assert_called_once()
+
+    def test_a_file_that_does_not_load_is_reported_and_the_roast_goes_on(self, env:Env) -> None:
+        aw = FakeAw()
+        aw.loadable = False
+        assert self._start(aw, self.OURS) is True
+        assert [i[0] for i in env.infos] == ['Không mở được profile chuẩn.'] and aw.qmc.background is False
+        assert roast_flow.current_batch() is not None
+
+    def test_same_path_failing_to_load_is_not_taken_for_a_success(self, env:Env) -> None:
+        aw = FakeAw()
+        aw.loadable = False
+        aw.qmc.backgroundpath = self.OURS
+        assert self._start(aw, self.OURS) is True
+        assert len(env.infos) == 1 and aw.qmc.background is False
+
+    def test_without_a_standard_the_previous_erp_background_is_removed(self, env:Env) -> None:  # noqa: ARG002
+        # nothing but the path tells whose it is: Artisan loads the last background again when it is opened
+        aw = FakeAw()
+        aw.qmc.background, aw.qmc.backgroundpath = True, self.OURS
+        assert self._start(aw) is True
+        assert aw.qmc.background is False and aw.qmc.backgroundpath == ''
+        aw.qmc.redraw.assert_called_once()
+
+    def test_the_operators_own_background_stays(self, env:Env) -> None:  # noqa: ARG002
+        aw = FakeAw()
+        aw.qmc.background, aw.qmc.backgroundpath = True, '/home/mine.alog'
+        assert self._start(aw) is True
+        assert aw.qmc.background is True and aw.qmc.backgroundpath == '/home/mine.alog'
+
+    @pytest.mark.parametrize('crash', [False, True])
+    def test_alarm_and_pid_options_are_off_while_loading_and_restored(self, env:Env, crash:bool) -> None:
+        aw = FakeAw()
+        aw.qmc.loadalarmsfrombackground = aw.qmc.setBatchSizeFromBackground = True
+        aw.pidcontrol.loadRampSoakFromBackground = aw.pidcontrol.loadpidfrombackground = True
+        if crash:
+            aw.loadbackground = MagicMock(side_effect=RuntimeError('x'))  # type:ignore[method-assign]
+        assert self._start(aw, self.OURS) is True
+        assert aw.options() == [True] * 4
+        assert len(env.infos) == (1 if crash else 0)
+        if not crash:
+            assert aw.options_while_loading == [False] * 4
+
+    def test_weight_is_the_erps_after_the_reset(self, env:Env) -> None:  # noqa: ARG002
+        aw = FakeAw()
+        assert self._start(aw, self.OURS) is True
+        aw.qmc.weight = (0.0, 0, 'g')  # START resets Artisan, which may take the batch size from the background
+        roast_flow.recording_started(aw)  # type:ignore[arg-type]
+        assert aw.qmc.weight == (40000.0, 0, 'g')

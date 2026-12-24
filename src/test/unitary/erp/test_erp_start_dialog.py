@@ -1,6 +1,7 @@
 """Unit tests for erp.start_dialog: choosing the production command when START is pressed (real Qt widgets, offscreen, fake ERP API)."""
 
 import os
+import threading
 import time
 from collections.abc import Generator
 from dataclasses import replace
@@ -14,7 +15,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PyQt6.QtWidgets import QApplication, QLabel  # noqa: E402
 
-from erp import roasters, rounds, start_dialog  # noqa: E402
+from erp import profiles, roasters, rounds, start_dialog  # noqa: E402
+from erp.profiles import StandardProfile  # noqa: E402
 from erp.rounds import RoastCommand, RoundInput, SaleOrder, StartedRound  # noqa: E402
 
 
@@ -405,3 +407,177 @@ class TestStart:
         d = make(qapp, FakeApi([cmd('1', 'LS-1')]))
         d.cancel_button.click()
         assert not d.isVisible() and d.started is None
+
+
+class FakeProfiles:
+    """profiles.fetch() of the dialog: scripted answers per item; an item in `held` is only answered once release() was called."""
+
+    def __init__(self, answers:dict[str, Any], held:tuple[str, ...] = ()) -> None:
+        self.answers = answers
+        self.calls:list[tuple[str, str]] = []
+        self.gates = {item: threading.Event() for item in held}
+
+    def __call__(self, roaster_id:str, inventory_id:str) -> StandardProfile:
+        self.calls.append((roaster_id, inventory_id))
+        answer = self.answers[inventory_id]
+        if isinstance(answer, list):
+            answer = answer.pop(0)
+        if inventory_id in self.gates:
+            self.gates[inventory_id].wait(3)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer  # type:ignore[no-any-return]
+
+    def release(self, item:str) -> None:
+        self.gates[item].set()
+
+
+READY = StandardProfile(profiles.READY, 1, '/p/a.alog')
+MISSING = StandardProfile(profiles.NOT_CONFIGURED)
+OFFLINE = roasters.RoasterUnavailable('network', 'mất mạng')
+T = 'Máy Rang Nhỏ (ROAST-01)'
+ROAST_ANYWAY, ANOTHER = 'Vẫn rang', 'Chọn lệnh khác'
+
+
+class TestStandardProfile:
+    @staticmethod
+    def _open(qapp:QApplication, fetch:FakeProfiles, answers:list[int]|None = None) -> tuple[start_dialog.StartRoundDialog, FakeApi, list[tuple[str, list[str]]]]:
+        """Commands 1 and 2 produce the items o1 and o2; command 1 is chosen with 40 kg. `answers` are the buttons he clicks when asked."""
+        api = FakeApi([replace(cmd(i, f'LS-{i}'), output_inventory_id=f'o{i}', output_code=f'R-{i}') for i in ('1', '2')])
+        d = make(qapp, api, fetch_profile=fetch)
+        asked:list[tuple[str, list[str]]] = []
+
+        def ask(text:str, labels:list[str]) -> int:
+            asked.append((text, labels))
+            return (answers or []).pop(0)
+
+        d._ask_profile = ask  # type:ignore[method-assign]  # pylint: disable=protected-access
+        pick(qapp, d, '1')
+        d._spins[0][1].setValue(40)  # pylint: disable=protected-access
+        return d, api, asked
+
+    @staticmethod
+    def _answered(qapp:QApplication, d:start_dialog.StartRoundDialog) -> None:
+        _wait(qapp, lambda: 'Đang lấy' not in d.profileLabel.text())
+
+    def test_ready_is_shown_and_starts_without_a_question(self, qapp:QApplication) -> None:
+        fetch = FakeProfiles({'o1': READY})
+        d, api, asked = self._open(qapp, fetch)
+        self._answered(qapp, d)
+        assert d.profileLabel.text() == f'Profile chuẩn: bản 1 · {T}' and d.profileLabel.isVisible()
+        d.start_button.click()
+        _wait(qapp, lambda: d.started is not None)
+        assert d.profile == READY and asked == [] and len(api.start_calls) == 1 and fetch.calls == [('eq1', 'o1')]
+
+    @pytest.mark.parametrize(('answer', 'text', 'labels'), [
+        (MISSING, f'Mã R-1 chưa có profile cho {T}.', [ROAST_ANYWAY, ANOTHER]),
+        (StandardProfile(profiles.NO_FILE, 2), f'Mã R-1 có chỉ số chuẩn cho {T} nhưng không có đường cong.', [ROAST_ANYWAY, ANOTHER]),
+        (OFFLINE, 'Không lấy được profile từ ERP.', ['Thử lại', ROAST_ANYWAY, ANOTHER]),
+        (ValueError('bug'), 'Không lấy được profile từ ERP.', ['Thử lại', ROAST_ANYWAY, ANOTHER]),
+    ])
+    def test_without_a_curve_he_is_asked_and_may_roast_anyway(self, qapp:QApplication, answer:Any, text:str, labels:list[str]) -> None:
+        d, api, asked = self._open(qapp, FakeProfiles({'o1': answer}), [labels.index(ROAST_ANYWAY)])
+        self._answered(qapp, d)
+        assert d.profileLabel.text() == text and api.start_calls == []
+        d.start_button.click()
+        _wait(qapp, lambda: d.started is not None)
+        assert asked == [(text, labels)] and len(api.start_calls) == 1 and d.started is not None and d.profile is None
+
+    def test_an_old_erp_changes_nothing(self, qapp:QApplication) -> None:
+        d, api, asked = self._open(qapp, FakeProfiles({'o1': StandardProfile(profiles.UNSUPPORTED)}))
+        self._answered(qapp, d)
+        assert not d.profileLabel.isVisible()
+        d.start_button.click()
+        _wait(qapp, lambda: d.started is not None)
+        assert asked == [] and len(api.start_calls) == 1 and d.profile is None
+
+    @pytest.mark.parametrize('answer', [1, -1])
+    def test_missing_profile_choose_another_command_creates_no_batch(self, qapp:QApplication, answer:int) -> None:
+        d, api, asked = self._open(qapp, FakeProfiles({'o1': MISSING, 'o2': READY}), [answer])
+        self._answered(qapp, d)
+        d.start_button.click()
+        qapp.processEvents()
+        assert len(asked) == 1 and api.start_calls == [] and d.isVisible() and d.results.isEnabled()
+        pick(qapp, d, '2')
+        self._answered(qapp, d)
+        d._spins[0][1].setValue(10)  # pylint: disable=protected-access
+        d.start_button.click()
+        _wait(qapp, lambda: d.started is not None)
+        assert [c['command_id'] for c in api.start_calls] == ['2'] and d.profile == READY
+
+    def test_late_answer_of_the_previous_command_is_dropped(self, qapp:QApplication) -> None:
+        fetch = FakeProfiles({'o1': READY, 'o2': MISSING}, held=('o1',))
+        d, _api, _asked = self._open(qapp, fetch)
+        pick(qapp, d, '2')
+        self._answered(qapp, d)
+        fetch.release('o1')
+        time.sleep(0.05)
+        qapp.processEvents()
+        assert d.profileLabel.text() == f'Mã R-2 chưa có profile cho {T}.'
+
+    def test_start_waits_for_the_profile_then_starts_once(self, qapp:QApplication) -> None:
+        fetch = FakeProfiles({'o1': READY}, held=('o1',))
+        d, api, asked = self._open(qapp, fetch)
+        assert not d.skip_profile_button.isVisible()
+        d.start_button.click()
+        qapp.processEvents()
+        assert api.start_calls == [] and d.skip_profile_button.isVisible() and not d.start_button.isEnabled()
+        fetch.release('o1')
+        _wait(qapp, lambda: d.started is not None)
+        assert len(api.start_calls) == 1 and asked == [] and d.profile == READY
+
+    def test_stop_waiting_asks_like_a_failure(self, qapp:QApplication) -> None:
+        fetch = FakeProfiles({'o1': READY}, held=('o1',))
+        d, api, asked = self._open(qapp, fetch, [1])
+        d.start_button.click()
+        qapp.processEvents()
+        d.skip_profile_button.click()
+        _wait(qapp, lambda: d.started is not None)
+        fetch.release('o1')
+        assert asked[0][0] == 'Không lấy được profile từ ERP.' and len(api.start_calls) == 1 and d.profile is None
+
+    def test_closing_while_waiting_never_starts_a_batch(self, qapp:QApplication) -> None:
+        fetch = FakeProfiles({'o1': READY}, held=('o1',))
+        d, api, _asked = self._open(qapp, fetch)
+        d.start_button.click()
+        d.cancel_button.click()
+        fetch.release('o1')
+        time.sleep(0.1)
+        qapp.processEvents()
+        assert api.start_calls == [] and d.started is None and not d.isVisible()
+
+    def test_a_search_answer_while_waiting_does_not_lose_the_start(self, qapp:QApplication) -> None:
+        fetch = FakeProfiles({'o1': READY}, held=('o1',))
+        d, api, _asked = self._open(qapp, fetch)
+        d.start_button.click()
+        api.commands = []  # a search that was already on its way comes back without the command
+        d._search_now()  # pylint: disable=protected-access
+        _wait(qapp, lambda: d.results.count() == 0)
+        fetch.release('o1')
+        _wait(qapp, lambda: d.started is not None)
+        assert [c['command_id'] for c in api.start_calls] == ['1'] and d.profile == READY
+
+    def test_retry_asks_the_erp_again_and_starts_when_ready(self, qapp:QApplication) -> None:
+        fetch = FakeProfiles({'o1': [OFFLINE, READY]})
+        d, api, asked = self._open(qapp, fetch, [0])
+        self._answered(qapp, d)
+        d.start_button.click()
+        _wait(qapp, lambda: d.started is not None)
+        assert len(asked) == 1 and len(fetch.calls) == 2 and len(api.start_calls) == 1 and d.profile == READY
+
+    def test_typing_in_the_search_does_not_ask_again_but_refresh_does(self, qapp:QApplication) -> None:
+        fetch = FakeProfiles({'o1': READY})
+        d, api, _asked = self._open(qapp, fetch)
+        self._answered(qapp, d)
+        searches = len(api.queries)
+        d.search_edit.setText('LS')
+        _wait(qapp, lambda: len(api.queries) > searches and '2 lệnh' in d.statusLabel.text())
+        assert len(fetch.calls) == 1 and d.profileLabel.text().startswith('Profile chuẩn')
+        d.refresh_button.click()
+        _wait(qapp, lambda: len(fetch.calls) == 2)
+        assert len(fetch.calls) == 2
+
+    def test_expired_login_while_fetching(self, qapp:QApplication) -> None:
+        d, api, _asked = self._open(qapp, FakeProfiles({'o1': roasters.SessionExpired('hết hạn')}))
+        _wait(qapp, lambda: d.need_login)
+        assert d.need_login is True and api.start_calls == [] and not d.isVisible()

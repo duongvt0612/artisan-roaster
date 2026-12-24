@@ -118,6 +118,7 @@ class RoastCommand:
     input_exported_kg:float = 0.0
     input_used_kg:float = 0.0
     input_remaining_kg:float = 0.0
+    output_inventory_id:str = ''  # the item it produces: what the standard profile is looked up by ('' from an ERP that does not send it)
 
     @property
     def is_test(self) -> bool:
@@ -252,6 +253,7 @@ def _command(item:Any) -> RoastCommand|None:
             input_exported_kg=_num(item.get('inputExportedKg')),
             input_used_kg=_num(item.get('inputUsedKg')),
             input_remaining_kg=_num(item.get('inputRemainingKg')),
+            output_inventory_id=_text(output.get('inventoryId')),
         )
     except (KeyError, TypeError, ValueError, AttributeError):
         _log.info('skipping a malformed roasting command')

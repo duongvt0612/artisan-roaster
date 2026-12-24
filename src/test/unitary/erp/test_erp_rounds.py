@@ -66,6 +66,7 @@ class TestSearch:
         assert kwargs['params'] == {'q': 'arabica', 'limit': 5}
         assert len(out) == 1
         c = out[0]
+        assert c.output_inventory_id == 'o1'
         assert (c.code, c.output_name, c.output_unit, c.target_kg, c.produced_kg, c.remaining_kg) == ('LS-1026-000123', 'Arabica Cầu Đất rang', 'kg', 120, 40, 80)
         assert c.in_progress and not c.is_test
         assert c.request_code == 'YC-9' and c.sale_orders == (rounds.SaleOrder('SO-7', 'Khách A'),)

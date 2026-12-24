@@ -23,7 +23,7 @@
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 from erp import config
 from erp.client import ErpAuthError, revoked_reason
@@ -53,7 +53,13 @@ class NotHeld(RoasterError):
 
 
 class RoasterNotFound(RoasterError):
-    """No such roaster, or it is not an active roasting machine."""
+    """No such roaster, or it is not an active roasting machine.
+
+    `code` is errors[0] of the reply ('' if it had none). An ERP that does not know the route at all answers 'Not Found'."""
+
+    def __init__(self, message:str, code:str = '') -> None:
+        super().__init__(message)
+        self.code:str = code
 
 
 class RoasterForbidden(RoasterError):
@@ -148,6 +154,47 @@ def _json(response:Any) -> Any:
         return None
 
 
+def _refuse(response:Any, body:Any, conflicts:dict[str, type[RoasterError]]|None = None) -> NoReturn:
+    """Raises the RoasterError that a reply without success stands for."""
+    status = response.status_code
+    message = _message(body, f'HTTP {status}')
+    if status == 401:
+        raise SessionExpired(message, revoked_reason(body))
+    if status == 403:
+        raise RoasterForbidden(message)
+    if status == 404:
+        raise RoasterNotFound(message, _code(body))
+    if status in (400, 409):
+        code = _code(body)
+        known:dict[str, type[RoasterError]] = {
+            'ROASTER_OCCUPIED': RoasterOccupied, 'LEASE_LOST': LeaseLost, 'ROASTER_NOT_HELD': NotHeld, **(conflicts or {})}
+        if code in known:
+            raise known[code](message)
+    if status == 429:
+        raise RoasterUnavailable('rate_limited', message)
+    if status >= 500:
+        raise RoasterUnavailable('server', message)
+    raise RoasterError(message)
+
+
+def _call(method:str, url:str, **kw:Any) -> Any:
+    """The reply of the ERP, whatever its status; raises SessionExpired / RoasterUnavailable if there is none."""
+    try:
+        return session.authed_request(method, url, **kw)
+    except ErpAuthError as e:
+        if e.kind == 'invalid_session':
+            raise SessionExpired(e.message, e.reason) from e
+        raise RoasterUnavailable(e.kind, e.message) from e
+
+
+def download(url:str) -> bytes:
+    """The content of a file of the ERP. Raises a RoasterError like request()."""
+    response = _call('GET', url)
+    if 200 <= response.status_code < 300:
+        return bytes(response.content)
+    _refuse(response, _json(response))
+
+
 def request(method:str, url:str, *, json:Any = None, params:dict[str, Any]|None = None,
             conflicts:dict[str, type[RoasterError]]|None = None,
             data:dict[str, Any]|None = None, files:dict[str, Any]|None = None) -> Any:
@@ -161,36 +208,13 @@ def request(method:str, url:str, *, json:Any = None, params:dict[str, Any]|None 
         extra['data'] = data
     if files is not None:
         extra['files'] = files
-    try:
-        response = session.authed_request(method, url, json=json, params=params, **extra)
-    except ErpAuthError as e:
-        if e.kind == 'invalid_session':
-            raise SessionExpired(e.message, e.reason) from e
-        raise RoasterUnavailable(e.kind, e.message) from e
-    status = response.status_code
+    response = _call(method, url, json=json, params=params, **extra)
     body = _json(response)
-    if 200 <= status < 300:
+    if 200 <= response.status_code < 300:
         if isinstance(body, dict) and body.get('success') is not False and 'data' in body:
             return body['data']
         raise RoasterUnavailable('server', 'Phản hồi của ERP không đúng định dạng')
-    message = _message(body, f'HTTP {status}')
-    if status == 401:
-        raise SessionExpired(message, revoked_reason(body))
-    if status == 403:
-        raise RoasterForbidden(message)
-    if status == 404:
-        raise RoasterNotFound(message)
-    if status in (400, 409):
-        code = _code(body)
-        known:dict[str, type[RoasterError]] = {
-            'ROASTER_OCCUPIED': RoasterOccupied, 'LEASE_LOST': LeaseLost, 'ROASTER_NOT_HELD': NotHeld, **(conflicts or {})}
-        if code in known:
-            raise known[code](message)
-    if status == 429:
-        raise RoasterUnavailable('rate_limited', message)
-    if status >= 500:
-        raise RoasterUnavailable('server', message)
-    raise RoasterError(message)
+    _refuse(response, body, conflicts)
 
 
 def _roaster(item:Any) -> Roaster|None:

@@ -37,6 +37,7 @@ ERP_API_BASE_URL=http://localhost:10301/api python3 artisan.py
 Tên môi trường đi vào những chỗ không được dùng chung giữa hai bản build trên cùng một máy:
 - keychain của hệ điều hành: dịch vụ `lvg-erp:<môi trường>` (đăng nhập bản staging không ghi đè / lộ cho bản production);
 - hàng đợi tệp chờ gửi lên ERP: `<thư mục dữ liệu Artisan>/erp_upload_queue/<môi trường>/`;
+- profile chuẩn lấy từ ERP để làm đường nền: `<thư mục dữ liệu Artisan>/erp_profiles/<môi trường>/` (không tự xoá: tệp `.alog` của mẻ ghi đường dẫn đường nền);
 - máy rang chọn lần trước: khoá `lastRoasterId.<môi trường>`.
 
 Mã thiết bị (`deviceId`) là của máy tính nên dùng chung cho mọi môi trường.
