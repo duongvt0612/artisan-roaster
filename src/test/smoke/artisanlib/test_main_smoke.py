@@ -52,6 +52,7 @@ cross-file contamination.
 """
 
 from collections.abc import Generator
+from contextlib import ExitStack
 from typing import override, Any
 from unittest.mock import Mock, patch
 
@@ -132,6 +133,10 @@ class MockQApplication:
     def instance():
         return None
 
+    @staticmethod
+    def setLayoutDirection(_direction: Any) -> None:
+        return None
+
     def __init__(self, *_args:Any, **_kwargs:Any) -> None:
         self.processEvents = Mock()
         self.quit = Mock()
@@ -183,9 +188,10 @@ class MockQSettings:
 class MockQTimer:
     """Mock QTimer for timing functionality."""
 
+    singleShot = Mock()
+
     def __init__(self, *_args:Any, **_kwargs:Any) -> None:
         self.timeout = Mock()
-        self.singleShot = Mock()
         self.start = Mock()
         self.stop = Mock()
         self.setInterval = Mock()
@@ -345,14 +351,22 @@ with patch.dict('sys.modules', mock_modules, clear=False), patch(
 ):
     try:
         # Import the main module with comprehensive mocking
+        import artisanlib.main as main_module
         from artisanlib.main import Artisan, app
 
         IMPORT_SUCCESS = True
     except Exception:
         # If import fails, create mock instances for testing
         IMPORT_SUCCESS = False
+        main_module = Mock()
         Artisan = MockQtSingleApplication  # type: ignore[assignment]
         app = MockQtSingleApplication()  # type: ignore[assignment]
+
+        def _missing_startup_gate(*_args:Any, **_kwargs:Any) -> bool:
+            return False
+
+        main_module.ensure_startup_login = _missing_startup_gate
+        main_module.app = app
 
 
 @pytest.fixture(autouse=True)
@@ -368,6 +382,227 @@ def reset_main_smoke_state() -> Generator[None, None, None]:
 
     # Clean up after each test - reset any global state
     # Note: Artisan and app instances are created fresh in each test via mocking
+
+
+class TestStartupLoginGate:
+    """Test startup login gating helpers."""
+
+    @staticmethod
+    def _require_real_main_import() -> None:
+        if not IMPORT_SUCCESS:
+            pytest.skip('startup smoke coverage requires importing artisanlib.main successfully')
+
+    def test_ensure_startup_login_returns_erp_gate_result(self) -> None:
+        """Test startup gate delegates to erp.gate.require_login."""
+        self._require_real_main_import()
+        mock_window = Mock()
+        with patch.object(main_module.erp.gate, 'require_login', return_value=True) as mock_require:
+            result = main_module.ensure_startup_login(mock_window)
+
+            assert result is True
+            mock_require.assert_called_once_with(mock_window)
+
+    def test_ensure_startup_login_refuses_entry_if_the_gate_crashes(self) -> None:
+        """Test an unexpected error in the ERP login never lets the user in."""
+        self._require_real_main_import()
+        with patch.object(main_module.erp.gate, 'require_login', side_effect=RuntimeError('boom')):
+            assert main_module.ensure_startup_login(Mock()) is False
+
+    def test_failed_startup_login_exits_with_failure_status(self) -> None:
+        """Test failed startup login exits with a non-zero status code."""
+        self._require_real_main_import()
+        with patch.object(main_module, 'ensure_startup_login', return_value=False), patch.object(
+            main_module, 'ApplicationWindow'
+        ) as mock_window_class, patch.object(
+            main_module, 'initialize_locale', return_value='en'
+        ), patch.object(
+            main_module, 'getDocumentsDirectory', return_value=None
+        ), patch.object(
+            main_module, 'debugLogLevelActive', return_value=False
+        ), patch.object(
+            main_module.app, 'setActivationWindow'
+        ) as mock_set_activation_window, patch.object(
+            main_module.QApplication, 'setLayoutDirection'
+        ), patch.object(
+            main_module, 'QSettings'
+        ) as mock_qsettings, patch.object(
+            main_module.libtime, 'process_time', side_effect=[0.0, 0.1]
+        ), patch.object(
+            main_module._log, 'info'
+        ), patch.object(
+            main_module.sys, 'argv', ['artisan']
+        ), patch.object(
+            main_module.sys, 'exit', side_effect=SystemExit(1)
+        ) as mock_exit:
+            mock_window = Mock()
+            mock_window.defaultSettings = {}
+            mock_window.ui_mode = 'standard'
+            mock_window.qmc = Mock()
+            mock_window_class.return_value = mock_window
+            mock_qsettings.return_value.allKeys.return_value = []
+            main_module.app.artisanviewerMode = False
+
+            with pytest.raises(SystemExit) as exc_info:
+                main_module.main()
+
+            assert exc_info.value.code == 1
+            mock_exit.assert_called_once_with(1)
+            mock_window.show.assert_not_called()
+            # nothing may be opened into the hidden main window before the login succeeded
+            mock_set_activation_window.assert_not_called()
+
+    def test_secondary_instance_handoff_skips_startup_login(self) -> None:
+        """Test secondary-instance file handoff exits before startup login."""
+        self._require_real_main_import()
+        with patch.object(main_module, 'ensure_startup_login') as mock_startup_login, patch.object(
+            main_module, 'ApplicationWindow'
+        ) as mock_window_class, patch.object(
+            main_module, 'initialize_locale', return_value='en'
+        ), patch.object(
+            main_module, 'getDocumentsDirectory', return_value=None
+        ), patch.object(
+            main_module, 'debugLogLevelActive', return_value=False
+        ), patch.object(
+            main_module.platform, 'system', return_value='Linux'
+        ), patch.object(
+            main_module.app, 'setActivationWindow'
+        ), patch.object(
+            main_module.app, 'isRunning', return_value=True
+        ), patch.object(
+            main_module.app, 'sendMessage'
+        ) as mock_send_message, patch.object(
+            main_module.QApplication, 'setLayoutDirection'
+        ), patch.object(
+            main_module, 'QSettings'
+        ) as mock_qsettings, patch.object(
+            main_module.libtime, 'process_time', side_effect=[0.0, 0.1]
+        ), patch.object(
+            main_module._log, 'info'
+        ), patch.object(
+            main_module.sys, 'argv', ['artisan', '/tmp/test.alog']
+        ), patch.object(
+            main_module.sys, 'exit', side_effect=SystemExit(0)
+        ) as mock_exit:
+            mock_window = Mock()
+            mock_window.defaultSettings = {}
+            mock_window.ui_mode = 'standard'
+            mock_window.qmc = Mock()
+            mock_window_class.return_value = mock_window
+            mock_qsettings.return_value.allKeys.return_value = []
+            main_module.app.artisanviewerMode = False
+
+            with pytest.raises(SystemExit) as exc_info:
+                main_module.main()
+
+            assert exc_info.value.code == 0
+            mock_send_message.assert_called_once_with('/tmp/test.alog')
+            mock_startup_login.assert_not_called()
+            mock_window.show.assert_not_called()
+
+    @staticmethod
+    def _run_main(gate_result:bool, viewer:bool, roaster_result:bool = True) -> tuple[Mock, Mock, Mock, list[str], Mock]:
+        """Runs main() with mocked ERP gates. Returns (login gate, main window, exit, order of the steps, roaster gate)."""
+        order:list[str] = []
+        with ExitStack() as stack:
+            mock_gate = stack.enter_context(patch.object(
+                main_module, 'ensure_startup_login', side_effect=lambda *_a, **_k: order.append('login') or gate_result))
+            mock_roaster = stack.enter_context(patch.object(
+                main_module, 'ensure_roaster', side_effect=lambda *_a, **_k: order.append('roaster') or roaster_result))
+            mock_window_class = stack.enter_context(patch.object(main_module, 'ApplicationWindow'))
+            stack.enter_context(patch.object(main_module, 'initialize_locale', return_value='en'))
+            stack.enter_context(patch.object(main_module, 'getDocumentsDirectory', return_value=None))
+            stack.enter_context(patch.object(main_module, 'debugLogLevelActive', return_value=False))
+            stack.enter_context(patch.object(
+                main_module.app, 'setActivationWindow', side_effect=lambda *_a, **_k: order.append('activation_window')))
+            stack.enter_context(patch.object(main_module.QApplication, 'setLayoutDirection'))
+            mock_qsettings = stack.enter_context(patch.object(main_module, 'QSettings'))
+            stack.enter_context(patch.object(main_module.libtime, 'process_time', side_effect=[0.0, 0.1]))
+            stack.enter_context(patch.object(main_module._log, 'info'))
+            stack.enter_context(patch.object(main_module.sys, 'argv', ['artisan']))
+            mock_exit = stack.enter_context(patch.object(main_module.sys, 'exit', side_effect=SystemExit(1)))
+            mock_window = Mock()
+            mock_window.defaultSettings = {}
+            mock_window.ui_mode = 'standard'
+            mock_window.qmc = Mock()
+            mock_window.show.side_effect = lambda *_a, **_k: order.append('show')
+            mock_window_class.return_value = mock_window
+            mock_qsettings.return_value.allKeys.return_value = []
+            main_module.app.artisanviewerMode = viewer
+            try:
+                if gate_result and roaster_result:
+                    main_module.main()
+                else:
+                    with pytest.raises(SystemExit):
+                        main_module.main()
+            finally:
+                main_module.app.artisanviewerMode = False
+        return mock_gate, mock_window, mock_exit, order, mock_roaster
+
+    def test_artisanviewer_mode_requires_startup_login(self) -> None:
+        """Test Artisan Viewer mode is not exempt from the mandatory ERP login."""
+        self._require_real_main_import()
+        mock_gate, mock_window, mock_exit, order, mock_roaster = self._run_main(gate_result=False, viewer=True)
+
+        mock_gate.assert_called_once()
+        mock_roaster.assert_not_called()  # no login, no roaster selection
+        mock_exit.assert_called_once_with(1)
+        mock_window.show.assert_not_called()
+        assert order == ['login']
+
+    def test_successful_startup_login_activates_the_window_and_then_shows_it(self) -> None:
+        """Test the activation window is only set after the login, right before the main window is shown."""
+        self._require_real_main_import()
+        mock_gate, mock_window, _mock_exit, order, mock_roaster = self._run_main(gate_result=True, viewer=False)
+
+        mock_gate.assert_called_once()
+        mock_roaster.assert_called_once()
+        mock_window.show.assert_called_once()
+        assert order == ['login', 'roaster', 'activation_window', 'show']  # login, then the roaster, only then the window
+
+    def test_no_roaster_chosen_keeps_the_user_out_of_the_main_window(self) -> None:
+        """Test closing the roaster selection ends Artisan: no roaster, no main window."""
+        self._require_real_main_import()
+        _mock_gate, mock_window, mock_exit, order, mock_roaster = self._run_main(gate_result=True, viewer=False, roaster_result=False)
+
+        mock_roaster.assert_called_once()
+        mock_exit.assert_called_once_with(1)
+        mock_window.show.assert_not_called()
+        assert order == ['login', 'roaster']  # the activation window is not even set
+
+    def test_artisanviewer_mode_does_not_choose_a_roaster(self) -> None:
+        """Test the Viewer logs in to the ERP but never claims a roaster (it only looks at files)."""
+        self._require_real_main_import()
+        _mock_gate, mock_window, _mock_exit, order, mock_roaster = self._run_main(gate_result=True, viewer=True)
+
+        mock_roaster.assert_not_called()
+        mock_window.show.assert_called_once()
+        assert order == ['login', 'activation_window', 'show']
+
+    def test_ensure_roaster_delegates_to_the_erp_gate_and_never_lets_errors_through(self) -> None:
+        """Test the roaster gate refuses entry if anything unexpected happens."""
+        self._require_real_main_import()
+        window = Mock()
+        with patch.object(main_module.erp.gate, 'require_roaster', return_value=True) as mock_require:
+            assert main_module.ensure_roaster(window) is True
+            mock_require.assert_called_once_with(window)
+        with patch.object(main_module.erp.gate, 'require_roaster', side_effect=RuntimeError('boom')):
+            assert main_module.ensure_roaster(window) is False
+
+
+    def test_file_open_before_login_is_kept_and_not_opened(self) -> None:
+        """Test a FileOpen event during the pending login is not opened but remembered, and handed over exactly once."""
+        self._require_real_main_import()
+        event = Mock()
+        event.type.return_value = main_module.QEvent.Type.FileOpen
+        url = Mock()
+        event.url.return_value = url
+        with patch.object(main_module.app, 'activationWindow', return_value=None), patch.object(
+            main_module.app, 'open_url'
+        ) as mock_open_url:
+            assert main_module.app.event(event) is True
+            mock_open_url.assert_not_called()
+        assert main_module.app.take_pending_open_urls() == [url]
+        assert main_module.app.take_pending_open_urls() == []
 
 
 class TestArtisan:

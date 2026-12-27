@@ -99,13 +99,14 @@ def del_file(file_path, fatal=True):
 ###################################
 # Setup the environment
 ###################################
-if os.environ.get('APPVEYOR'):
-    ARTISAN_SRC = r'C:\projects\artisan\src'
+if os.environ.get('APPVEYOR') or os.environ.get('CIRCLECI'):
+    # Appveyor builds the upstream installer; CircleCI the portable build of the LVG ERP fork (checked out anywhere: the spec runs in src/)
+    ARTISAN_SRC = os.environ.get('ARTISAN_SRC') or (r'C:\projects\artisan\src' if os.environ.get('APPVEYOR') else os.getcwd())
     PYTHON = os.environ.get('PYTHON_PATH')
     PYQT = os.environ.get('PYQT')
     QT_TRANSL = os.environ.get('QT_TRANSL')
 else:
-    msg =f'artisan-win.spec is intended only to run on Appveyor CI.'
+    msg =f'artisan-win.spec is intended only to run on Appveyor or CircleCI.'
     logging.error(msg)
     sys.exit('Fatal Error')
 
@@ -147,6 +148,11 @@ hiddenimports_list=['charset_normalizer.md__mypyc', # part of requests 2.28.2 # 
                             ]
 
 datas = collect_data_files('bleak', subdir=r'backends\winrt')
+# the ERP server of this build (written by make-erp-config.py): an installer that does not know its server is never made
+if not os.path.exists('erp-config.json'):
+    raise SystemExit('erp-config.json is missing: run "python3 make-erp-config.py --url <ERP API URL> --env <production|staging|...>" '
+                     'or set ERP_API_BASE_URL and ERP_ENVIRONMENT before building')
+datas += [(r'erp-config.json', '.')]
 
 binaries = collect_dynamic_libs('bleak')
 block_cipher = None
@@ -156,7 +162,10 @@ a = Analysis(['artisan.py'],
              binaries=binaries,
              datas=datas, # + copy_metadata('tzdata')
              hookspath=[],
-             runtime_hooks=[r'pyinstaller_hooks\rthooks\pyi_rth_mplconfig.py'], # overwrites default MPL runtime hook which keeps loading font cache from (new) temp directory
+             runtime_hooks=[
+                 r'pyinstaller_hooks\rthooks\pyi_rth_mplconfig.py',
+                 r'pyinstaller_hooks\rthooks\pyi_rth_plus_config.py',
+             ], # overwrites default MPL runtime hook which keeps loading font cache from (new) temp directory
              additional_hooks_dir=[],
              excludes=['tkinter', 'mypy', 'hypothesis', 'tornado', 'pkg_resources', 'setuptools', 'curses', 'matplotlib.tests', 'numpy.tests',
                 'scipy.tests', 'numpy.lib.tests', 'numpy.ma.tests', 'numpy.matrixlib.tests', 'numpy.polynomial.tests', 'numpy.random.tests',

@@ -237,10 +237,13 @@ class Artisan(QtSingleApplication):
     sendmessage2ArtisanInstanceSignal = pyqtSignal(str,str)
     sendmessage2ArtisanViewerSignal = pyqtSignal(str)
 
-    __slots__ = [ 'sentToBackground', 'plus_sync_cache_expiration', 'artisanviewerMode', 'darkmode', 'style_hints' ]
+    __slots__ = [ 'sentToBackground', 'plus_sync_cache_expiration', 'artisanviewerMode', 'darkmode', 'style_hints', '_pending_open_urls' ]
 
     def __init__(self, args:Any) -> None:
         super().__init__(appGuid, viewerAppGuid, args)
+
+        # files the OS asked us to open while the ERP login was still pending (no activation window yet)
+        self._pending_open_urls:list[QUrl] = []
 
         # with Qt.ConnectionType.QueuedConnection the signal is queued even if called from the same thread
         self.sendmessage2ArtisanInstanceSignal.connect(self._sendMessage2ArtisanInstanceSlot, type=Qt.ConnectionType.QueuedConnection) # type: ignore[call-arg]
@@ -516,10 +519,18 @@ class Artisan(QtSingleApplication):
                         else:
                             # try to open the file in Viewer if it is running
                             self.sendMessage2ArtisanInstance(message, self._viewer_id)
+                else:
+                    # the ERP login is still pending, nothing is opened before it succeeded; remember the file for later
+                    self._pending_open_urls.append(cast(QUrl, a0.url())) # type: ignore[attr-defined] # "QEvent" has no attribute "url"
             except Exception as e: # pylint: disable=broad-except
                 _log.exception(e)
             return True
         return super().event(a0)
+
+    def take_pending_open_urls(self) -> list[QUrl]:
+        urls = self._pending_open_urls
+        self._pending_open_urls = []
+        return urls
 
     # Requests the permission to communicate via Bluetooth, True or False, or if not yet granted, None. Returns the current permission status otherwise.
     # Currently this API is only supported on macOS. On all other platforms this returns always True
@@ -685,7 +696,9 @@ import plus.register
 import plus.notifications
 import plus.blend
 import plus.stock
-
+import erp.gate
+import erp.config
+import erp.update_flow
 
 
 
@@ -721,6 +734,11 @@ class VMToolbar(NavigationToolbar): # pylint: disable=abstract-method
         self._last_event:mplLocationevent|None = None
 
         NavigationToolbar.__init__(self, plotCanvas, parent) # type:ignore[no-untyped-call]
+
+        if erp.config.ERP_ONLY:
+            # the artisan.plus actions (plus, subscription) are the first two ones; they stay in place, as updatePlusStatusSlot indexes them
+            for plus_action in self.actions()[:2]:
+                plus_action.setVisible(False)
 
         # lets make the font of the coordinates QLabel a little larger
         f = self.locLabel.font()
@@ -1137,7 +1155,7 @@ class VMToolbar(NavigationToolbar): # pylint: disable=abstract-method
         elif modifiers == Qt.KeyboardModifier.AltModifier:
             # ALT-click (OPTION on macOS) sends the log file by email
             self.aw.sendLog()
-        else:
+        elif not erp.config.ERP_ONLY:
             plus_controller.toggle(self.aw)
 
     def subscription(self) -> None:
@@ -1411,7 +1429,7 @@ class ApplicationWindow(QMainWindow):
         'RoastMenu', 'ConfMenu', 'ToolkitMenu', 'viewMenu', 'helpMenu', 'newRoastMenu', 'fileLoadAction', 'openRecentMenu', 'importMenu',
         'fileSaveAction', 'fileSaveCopyAsAction', 'exportMenu', 'convMenu', 'convFromMenu', 'saveGraphMenu', 'reportMenu', 'htmlAction', 'productionMenu',
         'productionWebAction', 'productionCsvAction', 'productionExcelAction', 'rankingMenu', 'rankingWebAction', 'rankingCsvAction', 'rankingExcelAction',
-        'saveStatisticsMenu', 'printAction', 'quitAction', 'cutAction', 'copyAction', 'pasteAction', 'editGraphAction', 'backgroundAction',
+        'saveStatisticsMenu', 'printAction', 'quitAction', 'erpLogoutAction', 'cutAction', 'copyAction', 'pasteAction', 'editGraphAction', 'backgroundAction',
         'flavorAction', 'switchAction', 'switchETBTAction', 'machineMenu', 'deviceAction', 'commportAction', 'calibrateDelayAction', 'curvesAction',
         'eventsAction', 'alarmAction', 'phasesGraphAction', 'StatisticsAction', 'WindowconfigAction', 'colorsAction', 'themeMenu', 'autosaveAction',
         'batchAction', 'temperatureConfMenu', 'FahrenheitAction', 'CelsiusAction', 'languageMenu', 'analyzeMenu', 'fitIdealautoAction',
@@ -2342,6 +2360,10 @@ class ApplicationWindow(QMainWindow):
         self.quitAction.setMenuRole(QAction.MenuRole.QuitRole)
         self.quitAction.setShortcut(QKeySequence.StandardKey.Quit)
         self.quitAction.triggered.connect(self.fileQuit)
+
+        self.erpLogoutAction:QAction = QAction(QApplication.translate('ERP', 'Đăng xuất ERP...'), self)
+        self.erpLogoutAction.setMenuRole(QAction.MenuRole.NoRole)
+        self.erpLogoutAction.triggered.connect(self.erpLogout)
 
         # EDIT menu
         self.cutAction:QAction = QAction(QApplication.translate('Menu', 'Cut'), self)
@@ -3863,7 +3885,8 @@ class ApplicationWindow(QMainWindow):
 #PLUS
         self.updatePlusStatusSignal.connect(self.updatePlusStatusSlot)
 
-        QTimer.singleShot(2000,self.donate)
+        if not erp.config.ERP_ONLY:
+            QTimer.singleShot(2000,self.donate)
 
         QTimer.singleShot(0, self.logStartupTime)
         QTimer.singleShot(500, self.updateBadge)
@@ -3914,6 +3937,8 @@ class ApplicationWindow(QMainWindow):
                 file_menu.addMenu(self.saveStatisticsMenu)
         file_menu.addSeparator()                       # ---
         file_menu.addAction(self.printAction)          # Print
+        file_menu.addSeparator()                       # ---
+        file_menu.addAction(self.erpLogoutAction)      # Log out of the ERP
         file_menu.addAction(self.quitAction)           # Quit
         return file_menu
 
@@ -4003,10 +4028,11 @@ class ApplicationWindow(QMainWindow):
             view_menu.addAction(self.buttonsAction)
         if self.ui_mode is not UI_MODE.PRODUCTION or self.slidersVisible():
             view_menu.addAction(self.slidersAction)
-        view_menu.addSeparator()
-        view_menu.addAction(self.scheduleAction)
-        if self.app.artisanviewerMode:
-            self.scheduleAction.setEnabled(False) # no scheduler in ArtisanViewer mode
+        if not erp.config.ERP_ONLY: # the scheduler is an artisan.plus feature
+            view_menu.addSeparator()
+            view_menu.addAction(self.scheduleAction)
+            if self.app.artisanviewerMode:
+                self.scheduleAction.setEnabled(False) # no scheduler in ArtisanViewer mode
         view_menu.addSeparator()
         view_menu.addAction(self.lcdsAction)
         view_menu.addAction(self.deltalcdsAction)
@@ -4613,6 +4639,10 @@ class ApplicationWindow(QMainWindow):
             else:
                 self.setWindowTitle(f'{dirtySign}{appTitle}')
                 self.setWindowFilePath('')
+            # which roaster of the ERP this session holds
+            erp_suffix = erp.gate.window_title_suffix()
+            if erp_suffix:
+                self.setWindowTitle(self.windowTitle() + erp_suffix)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
@@ -12410,7 +12440,7 @@ class ApplicationWindow(QMainWindow):
                     elif shift_modifier and self.qmc.flagon:
                         self.qmc.OffMonitor()
                     elif control_modifier and not self.qmc.flagstart:
-                        self.qmc.OnRecorder()
+                        self.qmc.ToggleRecorder() # not OnRecorder(): START has to go through the ERP (production command, batch)
                     else:
                         self.releaseminieditor()
                         self.moveKbutton('enter')
@@ -16951,6 +16981,11 @@ class ApplicationWindow(QMainWindow):
                     import uuid
                     self.qmc.roastUUID = uuid.uuid4().hex # generate UUID
                 profile['roastUUID'] = self.qmc.roastUUID
+            erp_link = erp.gate.profile_link(self) # which ERP roast batch this recording is (empty for any other profile)
+            if erp_link:
+                profile['erpRoundId'] = str(erp_link['erpRoundId'])
+                profile['erpCommandCode'] = str(erp_link['erpCommandCode'])
+                profile['erpRoundNumber'] = int(erp_link['erpRoundNumber'])
             if self.qmc.scheduleID is not None:
                 profile['scheduleID'] = self.qmc.scheduleID
             if self.qmc.scheduleDate is not None:
@@ -19375,7 +19410,7 @@ class ApplicationWindow(QMainWindow):
             self.scheduler_filters_visible = toBool(settings.value('SchedulerFilter',self.scheduler_filters_visible))
             if settings.contains('Schedule'):
                 scheduleFlag = toBool(settings.value('Schedule',self.scheduleFlag))
-                if scheduleFlag and not self.scheduleFlag and not theme and not machine:
+                if scheduleFlag and not self.scheduleFlag and not theme and not machine and not erp.config.ERP_ONLY:
                     # we automatically re-open the scheduler if it is not yet open
                     self.scheduleFlag = scheduleFlag
                     try:
@@ -21456,6 +21491,12 @@ class ApplicationWindow(QMainWindow):
     def closeApp(self) -> bool:
         self.quitAction.setEnabled(False)
         try:
+            try:
+                if not erp.gate.confirm_quit(self): # a batch is still open on the ERP and the operator wants to stay
+                    self.quitAction.setEnabled(True)
+                    return False
+            except Exception as e: # pylint: disable=broad-except
+                _log.exception(e)
             unsaved_changes = self.qmc.safesaveflag
             if self.qmc.checkSaved(): # if not canceled
                 _log.info('MODE: QUIT')
@@ -21489,6 +21530,7 @@ class ApplicationWindow(QMainWindow):
                 if QApplication.queryKeyboardModifiers() != (Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ShiftModifier):
                     self.closeEventSettings() # it takes quite some time to write the >1000 setting items
 #                gc.collect() # this takes quite some time
+                erp.gate.release_roaster() # give the roaster back to the ERP (best effort, bounded wait)
                 QApplication.exit()
                 return True
             self.quitAction.setEnabled(True)
@@ -21524,6 +21566,44 @@ class ApplicationWindow(QMainWindow):
     @pyqtSlot(bool)
     def fileQuit(self, _:bool = False) -> None:
         self.closeApp()
+
+    # ---- ERP roast batch: what the recorder asks the ERP flow (see erp/roast_flow.py) ----
+
+    def erpBeforeStart(self) -> bool:
+        """START pressed: the operator picks the production command and the ERP creates the batch. False: do not record."""
+        try:
+            return erp.gate.before_start(self)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            self.sendmessage(QApplication.translate('ERP', 'Không bắt đầu được mẻ rang trên ERP: {0}').format(str(e)))
+            return False
+
+    def erpRecordingStarted(self) -> None:
+        try:
+            erp.gate.recording_started(self)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
+    def erpRoastStopped(self) -> None:
+        try:
+            erp.gate.roast_stopped(self)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
+    def erpBeforeReset(self) -> bool:
+        """RESET pressed. False: keep the display (a batch is still open on the ERP)."""
+        try:
+            return erp.gate.before_reset(self)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            return True # never trap the operator behind a bug
+
+    @pyqtSlot()
+    @pyqtSlot(bool)
+    def erpLogout(self, _:bool = False) -> None:
+        # ends the ERP session (after confirmation) and quits; the next start asks for the ERP login again
+        if erp.gate.logout(self):
+            self.closeApp()
 
     @pyqtSlot()
     @pyqtSlot(bool)
@@ -24513,45 +24593,13 @@ class ApplicationWindow(QMainWindow):
     @pyqtSlot()
     @pyqtSlot(bool)
     def checkUpdate(self, _:bool = False) -> None:
-        update_url = '<a href="https://artisan-scope.org">https://artisan-scope.org</a>'
-        update_str = QApplication.translate('About', 'There was a problem retrieving the latest version information.  Please check your Internet connection, try again later, or check manually.')
+        # the LVG ERP fork updates itself from the ERP release list (not from the upstream GitHub releases)
         try:
-            import requests
-            r = requests.get('https://api.github.com/repos/artisan-roaster-scope/artisan/releases/latest', timeout=(2,4))
-            if r.status_code != 204 and r.headers['content-type'].strip().startswith('application/json'):
-                response = r.json()
-                if 'tag_name' in response:
-                    tag_name = r.json()['tag_name']
-                    match = re.search(r'[\d\.]+',tag_name)
-                    if match is not None:
-                        latest = match.group(0)
-                        if latest > __version__:
-                            update_str = QApplication.translate('About', 'A new release is available.')
-                            update_str += '<br/><a href="https://github.com/artisan-roaster-scope/artisan/blob/master/wiki/ReleaseHistory.md">'
-                            update_str +=  QApplication.translate('About', 'Show Change list')
-                            update_str += '<br/><a href="https://github.com/artisan-roaster-scope/artisan/releases/tag/' + str(tag_name) + '">'
-                            update_str +=  QApplication.translate('About', 'Download Release') + ' ' + str(tag_name)
-                        elif latest == __version__ :
-                            update_str = QApplication.translate('About', 'You are using the latest release.')
-                        elif latest < __version__:
-                            update_str = QApplication.translate('About', 'You are using a beta continuous build.')
-                            update_str += '<br/><br/>' + QApplication.translate('About', 'You will see a notice here once a new official release is available.')
-        except json.decoder.JSONDecodeError as e:
-            if not e.doc:
-                _log.error('Empty response in checkUpdate.')
-            else:
-                _log.error("Decoding error at char %s (line %s, col %s): '%s'", e.pos, e.lineno, e.colno, e.doc)
-        except ValueError:
-            _log.error('checkUpdate response content is not valid JSON')
+            erp.update_flow.check_now(self)
         except Exception as ex: # pylint: disable=broad-except
             _log.exception(ex)
             _a, _b, exc_tb = sys.exc_info()
             self.qmc.adderror((QApplication.translate('Error Message','Exception:') + ' checkUpdate() {0}').format(str(ex)),getattr(exc_tb, 'tb_lineno', '?'))
-
-        box = QMessageBox(self)
-        box.about(self,
-                QApplication.translate('About', 'Update status'),
-                f"""<p>{update_str}</p>{update_url}""")
 
     def applicationscreenshot(self) -> None:
         imag = self.grab()
@@ -28049,6 +28097,37 @@ def initialize_locale(my_app:Artisan) -> str:
 
     return locale
 
+def ensure_startup_login(app_window:'ApplicationWindow') -> bool:
+    # the main window is only shown after a successful login to the LVG ERP
+    try:
+        return erp.gate.require_login(app_window)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).exception('Startup login failed: %s', e)
+        return False
+
+
+def ensure_roaster(app_window:'ApplicationWindow') -> bool:
+    # after the ERP login the user MUST choose a roaster, which he then holds exclusively until Artisan ends
+    try:
+        return erp.gate.require_roaster(app_window)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).exception('Roaster selection failed: %s', e)
+        return False
+
+
+def ensure_update(app_window:'ApplicationWindow') -> bool:
+    # after the ERP login: a forced update of the portable build is installed now and Artisan restarts into it (False);
+    # any other update is fetched in the background for the next start. A failing check never keeps anybody from roasting.
+    try:
+        return erp.update_flow.after_login(app_window)
+    except Exception as e: # pylint: disable=broad-except
+        import logging
+        logging.getLogger(__name__).exception('Update check failed: %s', e)
+        return True
+
+
 def main() -> None:
 
 
@@ -28072,7 +28151,8 @@ def main() -> None:
 
     appWindow = ApplicationWindow(locale=locale_str, artisanviewerFirstStart=artisanviewerFirstStart)
 
-    app.setActivationWindow(appWindow,activateOnMessage=False) # set the activation window for the QtSingleApplication
+    # NOTE: the activation window of the QtSingleApplication is set only after the ERP login succeeded (see below),
+    # so that no file or URL is opened into the still hidden main window while the login is pending
 
 
     # only here deactivating the app napping seems to have an effect (after GUI has been initialized)
@@ -28107,8 +28187,6 @@ def main() -> None:
     if debugLogLevelActive():
         appWindow.sendmessage(QApplication.translate('Message', 'debug logging ON'))
 
-    appWindow.show()
-
     try:
         if sys.argv and len(sys.argv) > 1:
             argv_file = str(sys.argv[1])
@@ -28126,6 +28204,35 @@ def main() -> None:
                     url = QUrl()
                     url.setUrl(argv_file)
                     app.open_url(url)
+
+        # this version got as far as the login (settings loaded, UI built): tell the launcher of the portable build not to roll it back,
+        # and remove versions nobody needs any more. Not later: closing the login dialog ends Artisan too and is no reason for a rollback
+        try:
+            erp.update_flow.started()
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
+        # mandatory ERP login, for the main application as well as for the Viewer
+        if not ensure_startup_login(appWindow):
+            sys.exit(1)
+
+        # a forced update restarts Artisan into the new version before a roaster is held
+        if not ensure_update(appWindow):
+            sys.exit(0)
+
+        # mandatory roaster selection (the Viewer only looks at files, it does not roast)
+        if not app.artisanviewerMode and not ensure_roaster(appWindow):
+            sys.exit(1)
+
+        app.setActivationWindow(appWindow,activateOnMessage=False) # set the activation window for the QtSingleApplication
+
+        appWindow.show()
+
+        # open the files the OS asked for while the login was pending
+        for pending_url in app.take_pending_open_urls():
+            app.open_url(pending_url)
+
+        if sys.argv and len(sys.argv) > 1:
             # on Linux (and RPi), local argv_file paths may contain percent encoded spaces %20 and a file:// URL prefix
             if platform.system() == 'Linux':
                 from urllib.parse import unquote_plus

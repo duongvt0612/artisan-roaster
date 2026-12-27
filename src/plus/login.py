@@ -27,34 +27,34 @@
 # AUTHOR
 # Marko Luther
 
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QGroupBox, QHBoxLayout,
+    QVBoxLayout, QLabel, QLineEdit, QDialogButtonBox, QWidget)
+from PyQt6.QtCore import Qt, pyqtSlot, QUrl
+from PyQt6.QtGui import QKeySequence, QAction, QDesktopServices
 
-import os
 import logging
+from artisanlib.dialogs import ArtisanDialog
+from plus import config
 from typing import override, Final, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from artisanlib.main import ApplicationWindow # noqa: F401 # pylint: disable=unused-import
 
-from PyQt6.QtSvgWidgets import QSvgWidget
-from PyQt6.QtWidgets import (QApplication, QGroupBox, QHBoxLayout, # QCheckBox,
-    QVBoxLayout, QLabel, QLineEdit, QDialogButtonBox, QWidget, QLayout)
-from PyQt6.QtCore import Qt, pyqtSlot
-from PyQt6.QtGui import QKeySequence, QAction
-
-
-from artisanlib.util import getResourcePath
-from artisanlib.dialogs import ArtisanDialog
-from artisanlib.widgets import StyledQLineEdit
-from plus import config
-
-
 _log: Final[logging.Logger] = logging.getLogger(__name__)
 
 class Login(ArtisanDialog):
 
-    __slots__ = [ 'login', 'passwd', #'remember',
-        'linkRegister', 'linkResetPassword', 'textPass', 'textName' #, 'rememberCheckbox'
-        ]
+    __slots__ = [
+        'login',
+        'passwd',
+        'remember',
+        'textPass',
+        'textName',
+        'rememberCheckbox',
+        'titleLabel',
+        'subtitleLabel',
+        'guideButton',
+    ]
 
 
     def __init__(
@@ -63,40 +63,13 @@ class Login(ArtisanDialog):
         aw:'ApplicationWindow',
         email:str|None = None,
         saved_password:str|None = None,
-        _remember_credentials: bool = True,
+        remember_credentials: bool = True,
     ) -> None:
         super().__init__(parent,aw)
 
         self.login:str|None = None
         self.passwd:str|None = None
-#        self.remember:bool = remember_credentials
-
-        basedir = os.path.join(getResourcePath(),'Icons')
-        register_icon_path = os.path.join(basedir, ('user-add-01-stroke-rounded-dark.svg' if aw.app.darkmode else 'user-add-01-stroke-rounded-light.svg'))
-        self.register_icon = QSvgWidget(register_icon_path)
-        self.register_icon.setMaximumSize(15,15)
-
-        self.linkRegister = QLabel(
-            f'<small>{QApplication.translate('Plus','An artisan account unlocks more features.')} <a href="{config.register_url}">{QApplication.translate('Plus', 'Register')}</a></smalls>'
-        )
-        self.linkRegister.setOpenExternalLinks(True)
-        self.linkRegister.setStyleSheet(f"""
-            QLabel {{
-                color: {('#DDDDDD' if aw.app.darkmode else '#333333')};
-            }}
-        """)
-
-        self.linkResetPassword = QLabel(
-            f'<small><a href="{config.reset_passwd_url}">{QApplication.translate('Plus', 'Forgot Password')}</a></small>'
-        )
-        self.linkResetPassword.setOpenExternalLinks(True)
-
-        sign_in_label = QLabel(f'<small>{QApplication.translate('Plus', 'Sign in to your artisan account')}</small>')
-        sign_in_label.setStyleSheet(f"""
-            QLabel {{
-                color: {('#DDDDDD' if aw.app.darkmode else '#333333')};
-            }}
-        """)
+        self.remember:bool = remember_credentials
 
         self.dialogbuttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -104,7 +77,7 @@ class Login(ArtisanDialog):
         self.setButtonTranslations(
             self.dialogbuttons.button(QDialogButtonBox.StandardButton.Ok),
             'OK',
-            QApplication.translate('Button', 'OK'),
+            QApplication.translate('Plus', 'Đăng nhập'),
         )
         self.setButtonTranslations(
             self.dialogbuttons.button(QDialogButtonBox.StandardButton.Cancel),
@@ -114,7 +87,6 @@ class Login(ArtisanDialog):
 
         self.dialogbuttons.accepted.connect(self.setCredentials)
         self.dialogbuttons.rejected.connect(self.reject)
-
         self.ok_button = self.dialogbuttons.button(QDialogButtonBox.StandardButton.Ok)
         if self.ok_button is not None:
             self.ok_button.setEnabled(False)
@@ -124,11 +96,9 @@ class Login(ArtisanDialog):
         self.cancel_button = self.dialogbuttons.button(QDialogButtonBox.StandardButton.Cancel)
         if self.cancel_button is not None:
             self.cancel_button.setDefault(True)
-            # add additional CMD-. shortcut to close the dialog
             self.cancel_button.setShortcut(
                 QKeySequence('Ctrl+.')
             )
-            # add additional CMD-W shortcut to close this dialog
             cancelAction:QAction = QAction(self)
             cancelAction.triggered.connect(self.reject)
             cancelAction.setShortcut(QKeySequence.StandardKey.Cancel)
@@ -136,20 +106,22 @@ class Login(ArtisanDialog):
                 [cancelAction]
             )
 
-        self.textPass = StyledQLineEdit(self)
-        self.textPass.setMinimumWidth(230)
-
-
-        self.textPass.setEchoMode(QLineEdit.EchoMode.Password)
-        self.textPass.setPlaceholderText(
-            QApplication.translate('Plus', 'Password')
+        self.titleLabel = QLabel(
+            QApplication.translate('Plus', 'Đăng nhập')
+        )
+        self.subtitleLabel = QLabel(
+            QApplication.translate('Plus', 'Đăng nhập vào tài khoản của bạn')
         )
 
-        self.textName = StyledQLineEdit(self)
-        self.textName.setMinimumWidth(230)
+        self.textPass:QLineEdit = QLineEdit(self)
+        self.textPass.setEchoMode(QLineEdit.EchoMode.Password)
+        self.textPass.setPlaceholderText(
+            QApplication.translate('Plus', 'Mật khẩu')
+        )
 
+        self.textName:QLineEdit = QLineEdit(self)
         self.textName.setPlaceholderText(
-            QApplication.translate('Plus', 'Email')
+            QApplication.translate('Plus', 'Tên đăng nhập')
         )
         self.textName.textChanged.connect(self.textChanged)
         if email is not None:
@@ -157,100 +129,73 @@ class Login(ArtisanDialog):
 
         self.textPass.textChanged.connect(self.textChanged)
 
+        self.rememberCheckbox = QCheckBox(
+            QApplication.translate('Plus', 'Remember')
+        )
+        self.rememberCheckbox.setChecked(self.remember)
+        self.rememberCheckbox.stateChanged.connect(self.rememberCheckChanged)
 
-#        self.rememberCheckbox = QCheckBox(
-#            QApplication.translate('Plus', 'Remember')
-#        )
-#        self.rememberCheckbox.setChecked(self.remember)
-#        self.rememberCheckbox.stateChanged.connect(self.rememberCheckChanged)
-#
-#        rememberLayout:QHBoxLayout = QHBoxLayout()
-#        rememberLayout.addStretch()
-#        rememberLayout.addWidget(self.rememberCheckbox)
-#        rememberLayout.addStretch()
+        self.guideButton = QLabel(
+            f'<small><a href="{config.get_user_guide_url()}">{QApplication.translate('Plus', 'Xem hướng dẫn sử dụng')}</a></small>'
+        )
+        self.guideButton.setOpenExternalLinks(True)
 
-        registerIconLayout = QVBoxLayout()
-        registerIconLayout.addStretch()
-        registerIconLayout.addWidget(self.register_icon)
-        registerIconLayout.addStretch()
-        registerIconLayout.setContentsMargins(0, 0, 0, 0) # (left, top, right, bottom)
-
-        linkRegisterLayout = QHBoxLayout()
-        linkRegisterLayout.addStretch()
-        linkRegisterLayout.addLayout(registerIconLayout)
-        linkRegisterLayout.addWidget(self.linkRegister)
-        linkRegisterLayout.addStretch()
-
-        registerGroup:QGroupBox = QGroupBox()
-        registerGroup.setLayout(linkRegisterLayout)
-        linkRegisterLayout.setContentsMargins(6, 0, 6, 3) # (left, top, right, bottom)
-
-        linkResetLayout = QHBoxLayout()
-        linkResetLayout.addStretch()
-        linkResetLayout.addWidget(self.linkResetPassword)
-
-        credentialsLayout = QVBoxLayout(self)
+        credentialsLayout:QVBoxLayout = QVBoxLayout(self)
+        credentialsLayout.addWidget(self.titleLabel)
+        credentialsLayout.addWidget(self.subtitleLabel)
         credentialsLayout.addWidget(self.textName)
         credentialsLayout.addWidget(self.textPass)
-        credentialsLayout.addLayout(linkResetLayout)
-#        credentialsLayout.addLayout(rememberLayout)
+        credentialsLayout.addWidget(self.rememberCheckbox)
 
         credentialsGroup:QGroupBox = QGroupBox()
         credentialsGroup.setLayout(credentialsLayout)
-        credentialsLayout.setContentsMargins(20, 20, 20, 5) # (left, top, right, bottom)
 
-
-
-        buttonLayout = QHBoxLayout()
+        buttonLayout:QHBoxLayout = QHBoxLayout()
         buttonLayout.addStretch()
         buttonLayout.addWidget(self.dialogbuttons)
         buttonLayout.addStretch()
 
-        signinLayout = QHBoxLayout()
-        signinLayout.addStretch()
-        signinLayout.addWidget(sign_in_label)
-        signinLayout.addStretch()
+        guideLayout:QHBoxLayout = QHBoxLayout()
+        guideLayout.addStretch()
+        guideLayout.addWidget(self.guideButton)
+        guideLayout.addStretch()
 
         layout:QVBoxLayout = QVBoxLayout(self)
-        layout.addLayout(signinLayout)
         layout.addWidget(credentialsGroup)
-        layout.addSpacing(5)
+        layout.addLayout(guideLayout)
         layout.addLayout(buttonLayout)
-        layout.setSpacing(10)
-        layout.addWidget(registerGroup)
-#        layout.setContentsMargins(15, 15, 15, 15) # (left, top, right, bottom)
-
-        # not resizable
-        layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
-        self.setSizeGripEnabled(False)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(5)
 
         if saved_password is not None:
             self.passwd = saved_password
             self.textPass.setText(self.passwd)
-            if self.cancel_button is not None:
-                self.cancel_button.setDefault(False)
-            if self.ok_button is not None:
-                self.ok_button.setDefault(True)
-                self.ok_button.setEnabled(True)
+            if self.isInputReasonable():
+                if self.cancel_button is not None:
+                    self.cancel_button.setDefault(False)
+                if self.ok_button is not None:
+                    self.ok_button.setDefault(True)
+                    self.ok_button.setEnabled(True)
+
+
 
     @pyqtSlot()
     @override
     def reject(self) -> None:
-        self.login = self.textName.text()
+        login = self.textName.text().strip()
+        self.login = login if login else None
         super().reject()
 
-#    @pyqtSlot(int)
-#    def rememberCheckChanged(self, i:int) -> None:
-#        self.remember = bool(i)
+    @pyqtSlot(int)
+    def rememberCheckChanged(self, i:int) -> None:
+        self.remember = bool(i)
 
     def isInputReasonable(self) -> bool:
-        login = self.textName.text()
+        login = self.textName.text().strip()
         passwd = self.textPass.text()
         return (
             len(passwd) >= config.min_passwd_len
-            and len(login) >= config.min_login_len
-            and '@' in login
-            and '.' in login
+            and bool(login)
         )
 
     @pyqtSlot(str)
@@ -270,7 +215,8 @@ class Login(ArtisanDialog):
 
     @pyqtSlot()
     def setCredentials(self) -> None:
-        self.login = self.textName.text()
+        login = self.textName.text().strip()
+        self.login = login if login else None
         self.passwd = self.textPass.text()
         self.accept()
 
@@ -283,15 +229,12 @@ def plus_login(
     remember_credentials: bool = True
 ) -> tuple[str|None, str|None, bool, int]:
     _log.debug('plus_login()')
-
     ld = Login(window, aw, email, saved_password, remember_credentials)
     ld.setWindowTitle('plus')
     ld.setWindowFlags(Qt.WindowType.Sheet)
-    ld.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+    ld.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
     res:int = ld.exec()
     login_processed:str|None = ld.login.strip() if ld.login is not None else None
-    passwd = ld.passwd
-#    remember = ld.remember
-    ld.destroy()
-    del ld
-    return login_processed, passwd, True, res
+    if login_processed == '':
+        login_processed = None
+    return login_processed, ld.passwd, ld.remember, res

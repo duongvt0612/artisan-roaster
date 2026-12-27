@@ -5157,6 +5157,13 @@ class tgraphcanvas(QObject):
                     _log.exception(e)
                     _, _, exc_tb = sys.exc_info()
                     self.adderror((QApplication.translate('Error Message','Exception:') + ' sample_processing() {0}').format(str(e)),getattr(exc_tb, 'tb_lineno', '?'))
+                # ERP: the new samples of a batch's recording go to the live sender (cheap, never talks to the network)
+                if local_flagstart:
+                    try:
+                        import erp.gate # pylint: disable=import-outside-toplevel
+                        erp.gate.on_sample(self.aw)
+                    except Exception as e: # pylint: disable=broad-except
+                        _log.exception(e)
                 #update screen in main GUI thread
                 self.updategraphicsSignal.emit()
 
@@ -7726,6 +7733,8 @@ class tgraphcanvas(QObject):
 
     @pyqtSlot(bool)
     def resetButtonAction(self,_:bool=False) -> None:
+        if not self.aw.erpBeforeReset(): # a batch is still open on the ERP and the operator kept it
+            return
         self.disconnectProbes() # release serial/S7/MODBUS connections
         modifiers = QApplication.keyboardModifiers()
         if modifiers == Qt.KeyboardModifier.AltModifier:  #alt click
@@ -14079,6 +14088,7 @@ class tgraphcanvas(QObject):
                 self.aw.ntb.enable_edit_curve_parameters()
             except Exception as e: # pylint: disable=broad-except
                 _log.exception(e)
+            self.aw.erpRoastStopped() # a batch still open on the ERP is finished now
         except Exception as ex: # pylint: disable=broad-except
             _log.exception(ex)
             _, _, exc_tb = sys.exc_info()
@@ -14097,6 +14107,10 @@ class tgraphcanvas(QObject):
         #turn START
         if not self.flagstart:
             if not self.checkSaved():
+                return
+
+            # ERP: the production command is chosen (and the batch created on the ERP) before anything is recorded
+            if not self.aw.erpBeforeStart():
                 return
 
             # ensure that beans are specified if plus is connected
@@ -14126,6 +14140,7 @@ class tgraphcanvas(QObject):
             except Exception as e: # pylint: disable=broad-except
                 _log.exception(e)
             self.OnRecorder()
+            self.aw.erpRecordingStarted()
         #turn STOP
         else:
             self.aw.soundpopSignal.emit()
