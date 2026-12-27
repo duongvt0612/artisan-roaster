@@ -485,7 +485,7 @@ def refresh_awaiting() -> None:
         _flow.awaiting = len(listed)
         _changed()
 
-    background.run_in_thread(lambda: rounds.list_awaiting_weigh(), answered, name='erp-awaiting-weigh')
+    background.run_in_thread(rounds.list_awaiting_weigh, answered, name='erp-awaiting-weigh')
 
 
 def open_awaiting(aw:'ApplicationWindow', *, relogin:Callable[[], bool]) -> bool:

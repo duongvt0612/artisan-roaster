@@ -1,0 +1,34 @@
+# Checks of the LVG ERP fork on pull requests: the same as the "test" and "launcher" jobs of .circleci/config.yml, which builds and
+# releases. The other workflows in this folder are those of upstream Artisan (they run for master only) and are left untouched.
+name: LVG quality
+
+on:
+  pull_request:
+    branches:
+      - dev
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: 'pip'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+          cache: false
+      - name: Install Qt system libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0
+      - name: Install Python packages
+        run: pip install -r src/requirements-dev.txt && pip install -r src/requirements.txt
+      - name: Lint and test src/erp
+        run: bash .ci/lvg-check.sh
+      - name: Test launcher
+        run: cd launcher && go vet ./... && GOOS=windows go vet ./... && go test ./...
