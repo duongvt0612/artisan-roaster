@@ -6,6 +6,8 @@
 # The dialog that ends a roast batch on the ERP: the operator weighs the roasted beans and types the kg. It shows the kg that went in,
 # the kg the formula expects and the loss ("hao hụt") of what he typed, red when the weight is outside what the formula allows (expected kg
 # ± tolerance, the rule of the ERP's own alert), so that a mistyped weight is noticed before the ERP raises it. Only when the ERP has accepted the weight does the dialog close.
+# Hotfix 27/11/2026 ("1,048" sent as 1048 kg): a weight above the kg that went in can not be sent (the ERP refuses it too), and a weight
+# outside the tolerance is sent only after the operator confirms it once more.
 # The roasted beans are left to cool before they are weighed, so "Chưa cân được" ends the batch without a weight: the ERP keeps it as
 # awaiting weigh, the roaster is free for the next batch and the weight is given later (weigh_dialog.py).
 
@@ -28,7 +30,7 @@ from typing import Any, Final, TYPE_CHECKING, override
 
 from PyQt6.QtCore import QObject, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QPalette
-from PyQt6.QtWidgets import QApplication, QDoubleSpinBox, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QDoubleSpinBox, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from artisanlib.dialogs import ArtisanDialog
 from erp import numfmt, roasters, rounds
@@ -43,6 +45,37 @@ if TYPE_CHECKING:
 _log: Final[logging.Logger] = logging.getLogger(__name__)
 
 MAX_OUTPUT_KG: Final[float] = 100000.0
+
+# Weighing tolerance when the output is compared with the beans that went in: 0.5 g, the same as the ERP (CheckRoastOutputNotAboveInput).
+OUTPUT_ABOVE_INPUT_EPSILON_KG: Final[float] = 0.0005
+
+
+def output_above_input(input_kg:float, output_kg:float) -> bool:
+    """True if the weight is more than the beans that went in: roasting always loses weight, so it is a typing error and the ERP refuses
+    it. Unknown input (0) is never blocked."""
+    return input_kg > 0 and output_kg > input_kg + OUTPUT_ABOVE_INPUT_EPSILON_KG
+
+
+def confirmation_text(output_kg:float, expected_kg:float, tolerance_percent:float) -> str:
+    """The question asked before sending a weight outside what the formula allows."""
+    deviation = deviation_percent(output_kg, expected_kg)
+    return QApplication.translate('ERP', 'Bạn nhập {0} kg, theo công thức dự kiến {1} kg: lệch {2}% (cho phép ±{3}%).\n\n'
+                                         'Số cân này đúng chưa? Phần thập phân dùng dấu chấm, ví dụ 1.048 kg.').format(
+        format_kg(output_kg), format_kg(expected_kg), ('+' if deviation > 0 else '') + format_kg(round(deviation, 1)), format_kg(tolerance_percent))
+
+
+def ask_weight_confirmation(parent:QWidget|None, text:str) -> bool:
+    """Asks once more before a weight outside the tolerance is sent. "Kiểm tra lại" is the default: Enter does not send it by accident."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle(QApplication.translate('ERP', 'Kiểm tra số cân'))
+    box.setText(text)
+    send = box.addButton(QApplication.translate('ERP', 'Đúng, gửi lên ERP'), QMessageBox.ButtonRole.AcceptRole)
+    check = box.addButton(QApplication.translate('ERP', 'Kiểm tra lại'), QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(check)
+    box.setEscapeButton(check)
+    box.exec()
+    return box.clickedButton() is send
 
 
 def deviation_percent(output_kg:float, expected_kg:float) -> float:
@@ -146,7 +179,7 @@ class FinishRoundDialog(ArtisanDialog):
         self.spin.setRange(0.0, MAX_OUTPUT_KG)
         self.spin.setSingleStep(0.1)
         self.spin.setSuffix(' kg')
-        numfmt.guard_number_spin(self.spin)  # "." decimals / "," thousands, typed "," and paste refused
+        numfmt.guard_number_spin(self.spin)  # "." decimals / "," thousands, typed "," becomes ".", paste refused
         self.spin.setValue(0.0)
         self.spin.setAccessibleName(QApplication.translate('ERP', 'Số kg thành phẩm'))
         self.spin.valueChanged.connect(lambda *_: self._update())
@@ -248,7 +281,7 @@ class FinishRoundDialog(ArtisanDialog):
         if style is not None:
             style.unpolish(self.lossLabel)
             style.polish(self.lossLabel)
-        self.finish_button.setEnabled(not self.busy and self.spin.value() > 0)
+        self.finish_button.setEnabled(not self.busy and self.spin.value() > 0 and not output_above_input(self.batch.input_kg, self.spin.value()))
         self.pending_button.setEnabled(not self.busy)
 
     def show_error(self, text:str) -> None:
@@ -259,7 +292,14 @@ class FinishRoundDialog(ArtisanDialog):
     @pyqtSlot(bool)
     def _finish(self, _:bool = False) -> None:
         kg = self.spin.value()
-        if kg <= 0:
+        b = self.batch
+        if kg <= 0 or self.busy or output_above_input(b.input_kg, kg):
+            return
+        # module attribute on purpose: the tests answer the question without a modal box
+        if loss_text(b.input_kg, kg, b.expected_output_kg, b.tolerance_percent)[1] and not ask_weight_confirmation(
+                self, confirmation_text(kg, b.expected_output_kg, b.tolerance_percent)):
+            self.spin.setFocus()
+            self.spin.selectAll()
             return
         self._send(kg=kg, pending=False)
 

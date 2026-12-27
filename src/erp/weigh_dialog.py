@@ -7,6 +7,8 @@
 # their weight, opened by the "Mẻ chờ cân" button of the banner. The operator picks a batch, types the kg and the ERP takes it at once (it
 # answers with the loss, like a normal finish). The dialog stays open so that several batches can be weighed in a row; what is left is read
 # by the caller from `remaining` when it closes.
+# Hotfix 27/11/2026 ("12,7" sent as 127 kg): a weight above the kg that went in can not be sent, a weight outside the tolerance is sent
+# only after the operator confirms it once more (same rules as finish_dialog.py).
 
 # LICENSE
 # This program or module is free software: you can redistribute it and/or
@@ -32,8 +34,8 @@ from PyQt6.QtWidgets import (QApplication, QDoubleSpinBox, QFrame, QHBoxLayout, 
     QPushButton, QVBoxLayout, QWidget)
 
 from artisanlib.dialogs import ArtisanDialog
-from erp import numfmt, roasters, rounds
-from erp.finish_dialog import MAX_OUTPUT_KG, deviation_percent, loss_text
+from erp import finish_dialog, numfmt, roasters, rounds
+from erp.finish_dialog import MAX_OUTPUT_KG, confirmation_text, deviation_percent, loss_text, output_above_input
 from erp.login import build_stylesheet
 from erp.rounds import AwaitingRound, FinishedRound
 from erp.start_dialog import format_kg
@@ -208,7 +210,7 @@ class WeighPendingDialog(ArtisanDialog):
         self.spin.setRange(0.0, MAX_OUTPUT_KG)
         self.spin.setSingleStep(0.1)
         self.spin.setSuffix(' kg')
-        numfmt.guard_number_spin(self.spin)  # "." decimals / "," thousands, typed "," and paste refused
+        numfmt.guard_number_spin(self.spin)  # "." decimals / "," thousands, typed "," becomes ".", paste refused
         self.spin.setValue(0.0)
         self.spin.setAccessibleName(QApplication.translate('ERP', 'Số kg thành phẩm'))
         self.spin.valueChanged.connect(lambda *_: self._update_loss())
@@ -425,7 +427,9 @@ class WeighPendingDialog(ArtisanDialog):
             style.polish(label)
 
     def _update_buttons(self) -> None:
-        self.confirm_button.setEnabled(not self.busy and self.round_selected() is not None and self.spin.value() > 0)
+        r = self.round_selected()
+        kg = self.spin.value()
+        self.confirm_button.setEnabled(not self.busy and r is not None and kg > 0 and not output_above_input(r.input_kg, kg))
         self.refresh_button.setEnabled(not self.busy)
         self.close_button.setEnabled(not self.busy)
 
@@ -469,7 +473,13 @@ class WeighPendingDialog(ArtisanDialog):
     def _confirm(self, _:bool = False) -> None:
         r = self.round_selected()
         kg = self.spin.value()
-        if self.busy or r is None or kg <= 0:
+        if self.busy or r is None or kg <= 0 or output_above_input(r.input_kg, kg):
+            return
+        # through the module: the tests answer the question without a modal box
+        if loss_text(r.input_kg, kg, r.expected_output_kg, r.tolerance_percent)[1] and not finish_dialog.ask_weight_confirmation(
+                self, confirmation_text(kg, r.expected_output_kg, r.tolerance_percent)):
+            self.spin.setFocus()
+            self.spin.selectAll()
             return
         self.show_error('')
         self._weighing = r

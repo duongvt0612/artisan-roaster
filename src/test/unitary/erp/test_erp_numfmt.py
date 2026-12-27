@@ -48,13 +48,21 @@ class TestGuardNumberSpin:
         spin.setValue(12345.678)
         assert spin.lineEdit().text() == '12,345.678'
 
-    def test_typed_comma_is_ignored(self, qapp:QApplication) -> None:  # noqa: ARG002
+    def test_typed_comma_becomes_the_decimal_point(self, qapp:QApplication) -> None:  # noqa: ARG002
+        # Hotfix 27/11/2026: nuốt "," làm "1,048" thành 1048 kg trên prod. Người Việt gõ "," là phần thập phân → đổi thành ".".
         spin = _spin()
         spin.lineEdit().clear()
-        QTest.keyClicks(spin.lineEdit(), '1,5')
-        assert spin.lineEdit().text() == '15'  # phím "," không vào ô
+        QTest.keyClicks(spin.lineEdit(), '1,048')
+        assert spin.lineEdit().text() == '1.048'
         spin.interpretText()
-        assert spin.value() == 15.0
+        assert spin.value() == 1.048
+
+    def test_a_second_separator_never_multiplies_the_number(self, qapp:QApplication) -> None:  # noqa: ARG002
+        spin = _spin()
+        spin.lineEdit().clear()
+        QTest.keyClicks(spin.lineEdit(), '12,7,5')
+        spin.interpretText()
+        assert spin.value() < 13  # không bao giờ thành 1275 hay 127
 
     def test_point_is_the_decimal_separator_even_on_a_vietnamese_machine(self, qapp:QApplication) -> None:  # noqa: ARG002
         old = QLocale()
