@@ -103,10 +103,17 @@ jobs:
           shell: powershell.exe -ExecutionPolicy Bypass
           command: |
             $ErrorActionPreference = 'Stop'
+            $ProgressPreference = 'SilentlyContinue' # the progress bar makes Invoke-WebRequest very slow
+            # the official "python" package of NuGet, only unpacked: the python.org installer ended without installing into TargetDir
+            # on the CircleCI image (nothing in PYTHON_PATH, no error shown)
             $v = '<< pipeline.parameters.python_version >>'
-            Invoke-WebRequest "https://www.python.org/ftp/python/$v/python-$v-amd64.exe" -OutFile python-installer.exe
-            Start-Process python-installer.exe -Wait -ArgumentList '/quiet','InstallAllUsers=1',"TargetDir=$env:PYTHON_PATH",'PrependPath=0','Include_test=0'
+            Invoke-WebRequest "https://www.nuget.org/api/v2/package/python/$v" -OutFile python.zip
+            Expand-Archive python.zip -DestinationPath python-package -Force
+            New-Item -ItemType Directory -Force $env:PYTHON_PATH | Out-Null
+            Copy-Item python-package\tools\* -Destination $env:PYTHON_PATH -Recurse -Force
             & "$env:PYTHON_PATH\python.exe" -V
+            & "$env:PYTHON_PATH\python.exe" -m pip --version
+            if ($LASTEXITCODE -ne 0) { throw 'pip is missing from the unpacked Python' }
             if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) { choco install 7zip -y --no-progress }
       - run:
           name: Build portable Artisan
