@@ -33,14 +33,36 @@ Chạy từ mã nguồn hoặc bản portable cũ không có launcher: tự cậ
 
 ## 3. Phát hành
 
-1. Merge vào `dev` (môi trường dev) hoặc `master` (production).
-2. CircleCI: bấm **approve** (`approve_dev` / `approve_prod`) → build launcher → build Windows → publish:
-   1. `POST $APP_VERSIONS_URL/direct-upload` (khai báo version, SHA-256, size) → ERP trả URL PUT có chữ ký tới R2 (hạn 1 giờ);
-   2. `PUT` zip **thẳng lên R2** (không qua VPS, không qua proxy Cloudflare nên không vướng giới hạn 100MB);
-   3. `POST $APP_VERSIONS_URL/direct-upload/complete` → ERP kiểm object có và đúng size, tạo bản ở trạng thái "đang đẩy";
-   4. worker ERP đọc lại file trên R2, kiểm SHA-256: khớp thì công bố (máy mới thấy), lệch thì xoá file và đánh lỗi.
-3. Bản mới hiện trên màn **Phiên bản ứng dụng** của ERP với ứng dụng *Artisan Windows (zip)*; cột R2 chuyển "đã lên R2" khi worker kiểm xong.
-4. Muốn bắt buộc: bật **Force update** cho bản đó trên web.
+```text
+PR vào dev / master   GitHub Actions (.github/workflows/lvg-quality.yml): kiểm tra
+push dev              CircleCI: kiểm tra -> launcher -> build Windows -> phát hành ERP dev (tự động)
+push master           CircleCI: kiểm tra -> duyệt tay (approve_prod) -> launcher -> build Windows -> phát hành ERP production
+```
+
+**Cổng chặn** (`.ci/lvg-check.sh` và test launcher): `go vet`, `go test` của launcher; `ruff`, `pylint`, `pytest` của
+`src/erp`. Toàn bộ test và mypy của Artisan gốc **không** chặn (đang đỏ sẵn), nên phần sửa trong `src/artisanlib` làm hỏng
+test gốc sẽ không bị chặn.
+
+Bước phát hành của job `publish`:
+
+1. `POST $APP_VERSIONS_URL/direct-upload` (khai báo version, SHA-256, size) → ERP trả URL PUT có chữ ký tới R2 (hạn 1 giờ);
+2. `PUT` zip **thẳng lên R2** (không qua VPS, không qua proxy Cloudflare nên không vướng giới hạn 100MB);
+3. `POST $APP_VERSIONS_URL/direct-upload/complete` → ERP kiểm object có và đúng size, tạo bản ở trạng thái "đang đẩy";
+4. worker ERP đọc lại file trên R2, kiểm SHA-256: khớp thì công bố (máy mới thấy), lệch thì xoá file và đánh lỗi.
+
+Bản mới hiện trên màn **Phiên bản ứng dụng** của ERP với ứng dụng *Artisan Windows (zip)*; cột R2 chuyển "đã lên R2" khi
+worker kiểm xong. Muốn bắt buộc: bật **Force update** cho bản đó trên web.
+
+**Không chạy lại (rerun) một pipeline đã phát hành:** số pipeline không đổi nên gửi trùng `versionCode`. ERP xử lý thế nào
+khi trùng chưa được kiểm từ repo này. Muốn phát hành lại thì tạo pipeline mới.
+
+Đồng bộ mã từ Artisan gốc vào `master` cũng tạo một pipeline chờ duyệt: không duyệt thì không có gì được phát hành.
+
+### Cài đặt một lần (làm trước khi merge vào `dev`, vì merge là phát hành)
+
+1. Nối repo `artisan-roaster` vào CircleCI. Repo public: giữ tắt tuỳ chọn truyền secret cho build của PR từ fork.
+2. Tạo context `artisan-dev`, `artisan-prod` (bảng dưới).
+3. ERP dev và production: cấu hình R2 phát hành, `APP_VERSIONS_TOKEN`; máy chạy CircleCI gọi tới được.
 
 Artifact của job `windows_build` (tab Artifacts trên CircleCI):
 

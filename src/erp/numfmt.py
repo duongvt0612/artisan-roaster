@@ -65,9 +65,8 @@ class _NumberGuard(QObject):
             return True
         if kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
             return True
-        if isinstance(a1, QMouseEvent) and a1.button() == Qt.MouseButton.MiddleButton:
-            return True  # X11 selection paste (middle click)
-        return False
+        # X11 selection paste (middle click)
+        return isinstance(a1, QMouseEvent) and a1.button() == Qt.MouseButton.MiddleButton
 
 
 _PASTE_KEYS: Final[tuple[tuple[Qt.Key, Qt.KeyboardModifier], ...]] = (

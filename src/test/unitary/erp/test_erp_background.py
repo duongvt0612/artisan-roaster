@@ -1,8 +1,11 @@
 """Unit tests for erp.background: ERP calls away from the GUI thread (real Qt, offscreen)."""
 
+import gc
 import os
+import sys
 import threading
 import time
+import weakref
 from collections.abc import Generator
 from typing import Any
 from unittest.mock import patch
@@ -11,7 +14,8 @@ import pytest
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PyQt6.QtCore import QTimer  # noqa: E402
+from PyQt6 import sip  # noqa: E402
+from PyQt6.QtCore import QEventLoop, QTimer  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from erp import background  # noqa: E402
@@ -135,6 +139,60 @@ class TestCallWithWait:
         with patch.object(background.QApplication, 'instance', return_value=None), pytest.raises(background.TimedOut):
             background.call_with_wait(None, 'Đang…', lambda: slow(1.0), timeout=0.1)
         assert time.monotonic() - started < 0.8
+
+
+class TestLateAnswer:
+    """The wait was given up (timeout, "Bỏ qua") but the thread goes on: its answer arrives when call_with_wait() is long gone."""
+
+    def test_an_answer_after_the_timeout_touches_nothing_of_the_finished_call(self, qapp:QApplication, monkeypatch:pytest.MonkeyPatch) -> None:
+        loops:list[QEventLoop] = []
+
+        class Loop(QEventLoop):
+            def __init__(self) -> None:
+                super().__init__()
+                loops.append(self)
+
+        errors:list[BaseException] = []
+        monkeypatch.setattr(sys, 'excepthook', lambda _type, value, _tb: errors.append(value))
+        monkeypatch.setattr(background, 'QEventLoop', Loop)
+        release = threading.Event()
+        answered = threading.Event()
+
+        def work() -> None:
+            release.wait(5)
+            answered.set()
+
+        with pytest.raises(background.TimedOut):
+            background.call_with_wait(None, 'Đang…', work, timeout=0.05)
+        sip.delete(loops[0])  # what the garbage collector does with the loop of a finished call, at a moment of its own choosing
+        release.set()
+        assert answered.wait(5)
+        end = time.monotonic() + 0.3
+        while time.monotonic() < end:
+            qapp.processEvents()
+        assert errors == []
+
+
+    def test_the_bridge_of_a_given_up_call_is_destroyed_on_the_gui_thread(self, qapp:QApplication, monkeypatch:pytest.MonkeyPatch) -> None:
+        destroyed_on:list[threading.Thread] = []
+
+        class Bridge(background._Bridge):  # pylint: disable=protected-access
+            def __init__(self) -> None:
+                super().__init__()
+                # a QObject dies with its last Python reference: in the thread that drops it
+                weakref.finalize(self, lambda: destroyed_on.append(threading.current_thread()))
+
+        monkeypatch.setattr(background, '_Bridge', Bridge)
+        release = threading.Event()
+
+        with pytest.raises(background.TimedOut):
+            background.call_with_wait(None, 'Đang…', lambda: release.wait(5), timeout=0.05)
+        release.set()
+        end = time.monotonic() + 0.5
+        while not destroyed_on and time.monotonic() < end:
+            qapp.processEvents()
+            gc.collect()
+        assert destroyed_on == [threading.main_thread()]
 
 
 class TestRunInThread:

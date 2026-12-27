@@ -166,7 +166,7 @@ class Session:
         if not keep_username:
             _delete(_USERNAME_KEY)
 
-    def authed_request(self, method:str, url:str, *, json:Any = None, params:dict[str, Any]|None = None,
+    def authed_request(self, method:str, url:str, *, json:Any = None, params:dict[str, Any]|None = None,  # pylint: disable=redefined-outer-name
                        data:dict[str, Any]|None = None, files:dict[str, Any]|None = None) -> requests.Response:
         """Bearer request that renews the access token once on a 401 and retries.
 

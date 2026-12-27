@@ -147,7 +147,7 @@ def server() -> ServerConfig:
     env_url, env_env, env_socket = key
     if env_url and env_url.strip():
         api = validate_api_url(env_url)
-        environment = validate_environment(env_env) if env_env and env_env.strip() else environment_from_host(api)
+        env_name = validate_environment(env_env) if env_env and env_env.strip() else environment_from_host(api)
         socket = validate_api_url(env_socket) if env_socket and env_socket.strip() else None
     else:
         data = _read_file()
@@ -159,9 +159,9 @@ def server() -> ServerConfig:
         api = validate_api_url(data.get('apiBaseUrl'))
         if not data.get('environment'):
             raise ConfigError(f'File cấu hình {CONFIG_FILENAME} thiếu "environment" (production, staging, ...).')
-        environment = validate_environment(data.get('environment'))
+        env_name = validate_environment(data.get('environment'))
         socket = validate_api_url(data['socketUrl']) if data.get('socketUrl') else None
-    result = ServerConfig(api, environment, socket)
+    result = ServerConfig(api, env_name, socket)
     _cache[key] = result
     return result
 

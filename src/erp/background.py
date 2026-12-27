@@ -69,6 +69,11 @@ def _start(bridge:_Bridge, work:Callable[[], Any], name:str) -> None:
 _alive:set[_Bridge] = set() # run_in_thread() has no owner: keeps the bridge from being collected before its answer arrived
 
 
+# call_with_wait() may return before its answer: the bridge is kept until the answer is in, so that this QObject of the GUI thread is
+# never destroyed by the ERP thread dropping its last reference (a signal of a later call could get lost)
+_waiting:set[_Bridge] = set()
+
+
 def idle() -> bool:
     """True if every call made with run_in_thread() has been answered (and its callback run)."""
     return not _alive
@@ -147,7 +152,7 @@ def _call_bounded(work:Callable[[], Any], timeout:float) -> Any:
     thread.start()
     thread.join(timeout)
     if not outcome:
-        raise TimedOut()
+        raise TimedOut
     result, error = outcome[0]
     if error is not None:
         raise error
@@ -166,8 +171,13 @@ def call_with_wait(parent:QWidget|None, text:str, work:Callable[[], Any], *, can
     loop = QEventLoop()
     outcome:list[Any] = []
     bridge = _Bridge()
+    over:list[bool] = []  # the wait ended: a later answer must not touch `loop`, which may be gone by then
 
     def finished(result:Any, error:Any) -> None:
+        _waiting.discard(bridge)
+        bridge.deleteLater()
+        if over:
+            return
         outcome.append((result, error))
         loop.quit()
 
@@ -185,11 +195,13 @@ def call_with_wait(parent:QWidget|None, text:str, work:Callable[[], Any], *, can
         limit.setSingleShot(True)
         limit.timeout.connect(lambda: (expired.append(True), loop.quit()))
         limit.start(int(timeout * 1000))
+    _waiting.add(bridge)
     _start(bridge, work, 'erp-wait')
     try:
         if not outcome: # the answer may already be in
             loop.exec()
     finally:
+        over.append(True)
         timer.stop()
         if limit is not None:
             limit.stop()

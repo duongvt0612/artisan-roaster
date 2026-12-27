@@ -2,11 +2,12 @@ version: 2.1
 
 # Portable Windows build of Artisan (LVG ERP fork) and its release to the ERP, for the self-update (src/erp/updater.py, launcher/).
 #
-#   branch dev    -> context artisan-dev  -> build for the dev ERP        -> release on the dev ERP
-#   branch master -> context artisan-prod -> build for the production ERP -> release on the production ERP
+#   branch dev    -> context artisan-dev  -> build for the dev ERP        -> release on the dev ERP         (automatic)
+#   branch master -> context artisan-prod -> build for the production ERP -> release on the production ERP  (manual approval)
 #
-# Each workflow: manual approval (a Windows build costs credits) -> launcher (Go, Linux) -> Windows build (PyInstaller onedir + zip)
-# -> upload to the ERP release list as application 'artisan-windows'. The build number (versionCode) is the pipeline number, so every
+# Each workflow: test (lint + tests of src/erp, .ci/lvg-check.sh) and launcher (Go, Linux) -> Windows build (PyInstaller onedir + zip)
+# -> upload to the ERP release list as application 'artisan-windows'. A build is made only if the tests pass; on master nothing after
+# the tests runs before the approval (a Windows build costs credits). The build number (versionCode) is the pipeline number, so every
 # release is newer than the one before. isForceUpdate is always false on upload; an admin turns it on in the ERP when needed.
 #
 # Context variables (same names in both contexts, different values):
@@ -17,7 +18,7 @@ version: 2.1
 #                        zip itself is PUT straight to R2 with a signed URL (it is far above the 100 MB body limit of the Cloudflare proxy)
 #   APP_VERSIONS_TOKEN   = APP_VERSIONS_TOKEN of the ERP backend
 #
-# Tests and linters run on GitHub Actions (.github/workflows); this config only builds and releases.
+# Pull requests are checked by GitHub Actions (.github/workflows/lvg-quality.yml); the "test" job repeats that check for direct pushes.
 
 orbs:
   win: circleci/windows@5.1.0
@@ -47,11 +48,29 @@ commands:
             fi
 
 jobs:
+  test:
+    docker:
+      - image: cimg/python:3.14
+    resource_class: medium
+    steps:
+      - checkout
+      - run:
+          name: Install Qt system libraries
+          command: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0
+      - run:
+          name: Install Python packages
+          command: pip install -r src/requirements-dev.txt && pip install -r src/requirements.txt
+      - run:
+          name: Lint and test src/erp
+          command: bash .ci/lvg-check.sh
+
   launcher:
     docker:
       - image: cimg/go:1.25
     resource_class: small
     steps:
+      - validate_env: # here and not in the Windows build: a context that is not set up fails before any credit is spent on Windows
+          names: ERP_API_BASE_URL ERP_ENVIRONMENT APP_VERSIONS_URL APP_VERSIONS_TOKEN
       - checkout
       - run:
           name: Test launcher
@@ -149,17 +168,17 @@ jobs:
 workflows:
   dev:
     jobs:
-      - approve_dev:
-          type: approval
+      - test:
+          name: test_dev
           filters: { branches: { only: dev } }
       - launcher:
           name: launcher_dev
-          requires: [approve_dev]
+          context: [artisan-dev]
           filters: { branches: { only: dev } }
       - windows_build:
           name: windows_build_dev
           context: [artisan-dev]
-          requires: [launcher_dev]
+          requires: [test_dev, launcher_dev]
           filters: { branches: { only: dev } }
       - publish:
           name: publish_dev
@@ -169,11 +188,16 @@ workflows:
 
   prod:
     jobs:
+      - test:
+          name: test_prod
+          filters: { branches: { only: master } }
       - approve_prod:
           type: approval
+          requires: [test_prod]
           filters: { branches: { only: master } }
       - launcher:
           name: launcher_prod
+          context: [artisan-prod]
           requires: [approve_prod]
           filters: { branches: { only: master } }
       - windows_build:
