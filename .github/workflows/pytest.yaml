@@ -10,37 +10,46 @@ on:
 
 jobs:
   pytest:
-    runs-on: macos-latest # on ubunut the Qt libs are missing: ImportError: libEGL.so.1: cannot open shared object file: No such file or directory
+    runs-on: ubuntu-26.04
+#    runs-on: macos-latest # on ubuntu the Qt libs are missing: ImportError: libEGL.so.1: cannot open shared object file: No such file or directory
+    permissions:
+      contents: read
     name: runner / pytest
     steps:
-      - uses: actions/checkout@v7
-      - name: Set up Python 3.14
-        uses: actions/setup-python@v7
+      - uses: actions/checkout@v7.0.1
         with:
-          python-version: '3.14'
+          persist-credentials: false
+      - name: Set up Python 3.15
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15'
           cache: 'pip' # caching pip dependencies
 
-#      - name: Install Linux Qt system dependencies
-#        if: runner.os == 'Linux'
-#        run: |
-#          # APT update
-#          sudo apt update
-#
-#          # Install Pyside6 system dependencies
-#          # https://doc.qt.io/qt-6/linux-requirements.html
-#          sudo apt install -y \
-#            libfontconfig1-dev \
-#            libfreetype6-dev \
-#            libx11-dev \
-#            libx11-xcb-dev \
-#            libxext-dev \
-#            libxfixes-dev \
-#            libxi-dev \
-#            libxrender-dev \
-#            libxkbcommon-dev \
-#            libxkbcommon-x11-dev \
-#            libatspi2.0-dev \
-#            '^libxcb.*-dev'
+      - name: Install Linux Qt system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          # APT update
+          sudo apt update
+
+          # Install Pyside6 system dependencies
+          # https://doc.qt.io/qt-6/linux-requirements.html
+          sudo apt install -y \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxext-dev \
+            libxfixes-dev \
+            libxi-dev \
+            libxrender-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libatspi2.0-dev \
+            '^libxcb.*-dev'
+
+      - name: Install dependencies # libEgl.so.1
+        run: |
+          sudo apt update && sudo apt install -y libegl1-mesa-dev
 
 # actions/setup-python@v4 commes with an automatic pip cache
 #      - name: Get pip cache dir
