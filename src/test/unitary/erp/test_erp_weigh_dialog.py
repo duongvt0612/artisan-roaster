@@ -14,8 +14,27 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import Qt  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
-from erp import roasters, rounds, weigh_dialog  # noqa: E402
+from erp import finish_dialog, roasters, rounds, weigh_dialog  # noqa: E402
 from erp.rounds import AwaitingRound, FinishedRound  # noqa: E402
+
+
+class Asked:
+    """Stands for the confirmation box (a modal QMessageBox would block the offscreen test): records the questions, answers `answer`."""
+
+    def __init__(self) -> None:
+        self.questions:list[str] = []
+        self.answer:bool = True
+
+    def __call__(self, _parent:Any, text:str) -> bool:
+        self.questions.append(text)
+        return self.answer
+
+
+@pytest.fixture(autouse=True)
+def asked(monkeypatch:pytest.MonkeyPatch) -> Asked:
+    a = Asked()
+    monkeypatch.setattr(finish_dialog, 'ask_weight_confirmation', a)
+    return a
 
 
 def awaiting(n:int = 1, **kw:Any) -> AwaitingRound:
@@ -174,6 +193,35 @@ class TestWeighing:
         d.confirm_button.click()
         _wait(qapp, lambda: len(d.weighed) == 1)
         assert d.resultLabel.property('bad') is True and 'vượt ngưỡng' in d.resultLabel.text()
+
+    def test_more_out_than_in_locks_the_button(self, qapp:QApplication, asked:Asked) -> None:
+        # Hotfix 27/11/2026: "12,7" sent as 127 kg from 15 kg of beans.
+        api = FakeApi(awaiting(input_kg=15.0, expected_output_kg=12.75))
+        d = make(qapp, api)
+        d.spin.setValue(127)
+        assert not d.confirm_button.isEnabled() and d.lossLabel.property('bad') is True
+        d._confirm()  # pylint: disable=protected-access
+        qapp.processEvents()
+        assert api.weighed == [] and asked.questions == []
+        d.spin.setValue(12.7)
+        assert d.confirm_button.isEnabled()
+
+    def test_outside_the_tolerance_asks_and_a_no_sends_nothing(self, qapp:QApplication, asked:Asked) -> None:
+        api = FakeApi(awaiting())
+        asked.answer = False
+        d = make(qapp, api)
+        d.spin.setValue(28)   # -12.5 %
+        d.confirm_button.click()
+        qapp.processEvents()
+        assert len(asked.questions) == 1 and '28' in asked.questions[0] and api.weighed == [] and d.spin.value() == 28
+
+    def test_inside_the_tolerance_asks_nothing(self, qapp:QApplication, asked:Asked) -> None:
+        api = FakeApi(awaiting())
+        d = make(qapp, api)
+        d.spin.setValue(31)
+        d.confirm_button.click()
+        _wait(qapp, lambda: len(d.weighed) == 1)
+        assert asked.questions == []
 
     def test_the_last_one_leaves_an_empty_list(self, qapp:QApplication) -> None:
         d = make(qapp, FakeApi(awaiting()))

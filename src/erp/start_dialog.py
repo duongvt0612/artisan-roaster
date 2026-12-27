@@ -468,7 +468,7 @@ class StartRoundDialog(ArtisanDialog):
         spin.setRange(0.0, max(inp.kg, 0.0))
         spin.setSingleStep(0.0001 if inp.whole_pack_only else 0.5)
         spin.setSuffix(' kg')
-        numfmt.guard_number_spin(spin)  # "." decimals / "," thousands, typed "," and paste refused
+        numfmt.guard_number_spin(spin)  # "." decimals / "," thousands, typed "," becomes ".", paste refused
         spin.setValue(min(value, inp.kg))
         spin.setMinimumWidth(150)
         spin.setAccessibleName(QApplication.translate('ERP', 'Số kg {0}').format(inp.name or inp.code))

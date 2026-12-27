@@ -5,8 +5,9 @@
 # ABOUT
 # How the ERP part of Artisan writes and reads numbers (decided by the ERP owner on 05/11/2026, same rule as the ERP web):
 # "." is the decimal separator and "," groups the thousands ("1,234.5"), whatever the Region setting of the machine is.
-# A number box shows the "," groups, ignores a typed "," (it is NOT a decimal separator) and refuses paste / drag-and-drop,
-# so that the kg sent to the ERP is always what the operator typed with the keys.
+# A number box shows the "," groups, turns a typed "," into the decimal "." and refuses paste / drag-and-drop, so that the kg
+# sent to the ERP is always what the operator typed with the keys. Hotfix 27/11/2026: the "," used to be dropped silently, and an
+# operator used to the Vietnamese "1,048" sent 1048 kg to the ERP; every box guarded here holds kg with decimals.
 
 # LICENSE
 # This program or module is free software: you can redistribute it and/or
@@ -25,7 +26,7 @@ from typing import Final, override
 
 from PyQt6.QtCore import QEvent, QLocale, QObject, Qt
 from PyQt6.QtGui import QKeyEvent, QKeySequence, QMouseEvent
-from PyQt6.QtWidgets import QAbstractSpinBox
+from PyQt6.QtWidgets import QAbstractSpinBox, QApplication
 
 
 def number_locale() -> QLocale:
@@ -45,7 +46,7 @@ def format_number(value:float, decimals:int) -> str:
 
 
 class _NumberGuard(QObject):
-    """Event filter of a number box: drops the "," key and every paste (shortcut, middle click, drag-and-drop)."""
+    """Event filter of a number box: types "." for the "," key, drops every paste (shortcut, middle click, drag-and-drop)."""
 
     @override
     def eventFilter(self, a0:QObject|None, a1:QEvent|None) -> bool:  # pylint: disable=invalid-name
@@ -53,8 +54,15 @@ class _NumberGuard(QObject):
             return False
         kind = a1.type()
         if kind == QEvent.Type.KeyPress and isinstance(a1, QKeyEvent):
-            if a1.text() == ',' or a1.matches(QKeySequence.StandardKey.Paste) or _is_paste_shortcut(a1):
+            if a1.text() == ',':
+                # the Vietnamese decimal comma: give the box the decimal point instead (a second one is refused by the box itself)
+                if a0 is not None:
+                    QApplication.sendEvent(a0, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Period, a1.modifiers(), '.'))
                 return True
+            if a1.matches(QKeySequence.StandardKey.Paste) or _is_paste_shortcut(a1):
+                return True
+        if kind == QEvent.Type.KeyRelease and isinstance(a1, QKeyEvent) and a1.text() == ',':
+            return True
         if kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
             return True
         if isinstance(a1, QMouseEvent) and a1.button() == Qt.MouseButton.MiddleButton:
@@ -76,7 +84,7 @@ def _is_paste_shortcut(event:QKeyEvent) -> bool:
 
 
 def guard_number_spin(spin:QAbstractSpinBox) -> QAbstractSpinBox:
-    """Makes `spin` follow the ERP number rule: fixed en-US locale with "," groups shown, typed "," ignored, no paste."""
+    """Makes `spin` follow the ERP number rule: fixed en-US locale with "," groups shown, typed "," becomes ".", no paste."""
     spin.setLocale(number_locale())
     spin.setGroupSeparatorShown(True)
     spin.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)

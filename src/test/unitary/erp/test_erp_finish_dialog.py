@@ -44,6 +44,25 @@ def qapp() -> Generator[QApplication, None, None]:
     yield QApplication.instance() or QApplication([])  # type:ignore[misc]
 
 
+class Asked:
+    """Stands for the confirmation box (a modal QMessageBox would block the offscreen test): records the questions, answers `answer`."""
+
+    def __init__(self) -> None:
+        self.questions:list[str] = []
+        self.answer:bool = True
+
+    def __call__(self, _parent:Any, text:str) -> bool:
+        self.questions.append(text)
+        return self.answer
+
+
+@pytest.fixture(autouse=True)
+def asked(monkeypatch:pytest.MonkeyPatch) -> Asked:
+    a = Asked()
+    monkeypatch.setattr(finish_dialog, 'ask_weight_confirmation', a)
+    return a
+
+
 def _wait(qapp:QApplication, cond:Any, timeout:float = 3.0) -> None:
     end = time.monotonic() + timeout
     while not cond() and time.monotonic() < end:
@@ -179,6 +198,47 @@ class TestDialog:
         d = make(qapp, FakeApi())
         d.later_button.click()
         assert not d.isVisible() and d.result_round is None and not d.already_over
+
+
+class TestMistypedWeight:
+    """Hotfix 27/11/2026: '1,048' sent as 1048 kg (1.2 kg of beans). More out than in can never be sent; outside the tolerance asks once more."""
+
+    def test_more_out_than_in_locks_the_button(self, qapp:QApplication, asked:Asked) -> None:
+        api = FakeApi()
+        d = make(qapp, api, batch(input_kg=1.2, expected_output_kg=1.032, tolerance_percent=5.0))
+        d.spin.setValue(1048)
+        assert not d.finish_button.isEnabled() and d.lossLabel.property('bad') is True and 'kiểm tra lại cân' in d.lossLabel.text()
+        d._finish()  # pylint: disable=protected-access # Enter on the box must not send it either
+        qapp.processEvents()
+        assert api.calls == [] and asked.questions == []
+        d.spin.setValue(1.048)
+        assert d.finish_button.isEnabled()
+
+    def test_outside_the_tolerance_asks_and_a_no_sends_nothing(self, qapp:QApplication, asked:Asked) -> None:
+        api = FakeApi()
+        asked.answer = False
+        d = make(qapp, api)
+        d.spin.setValue(26)   # expected 32 kg, tolerance 15 %: -18.75 %
+        d.finish_button.click()
+        qapp.processEvents()
+        assert len(asked.questions) == 1 and '26' in asked.questions[0] and '32' in asked.questions[0]
+        assert api.calls == [] and d.isVisible() and d.spin.hasFocus()
+
+    def test_outside_the_tolerance_and_a_yes_sends_it(self, qapp:QApplication, asked:Asked) -> None:
+        api = FakeApi()
+        d = make(qapp, api)
+        d.spin.setValue(26)
+        d.finish_button.click()
+        _wait(qapp, lambda: d.result_round is not None)
+        assert len(asked.questions) == 1 and api.calls[0]['output_kg'] == 26.0
+
+    def test_inside_the_tolerance_asks_nothing(self, qapp:QApplication, asked:Asked) -> None:
+        api = FakeApi()
+        d = make(qapp, api)
+        d.spin.setValue(30)
+        d.finish_button.click()
+        _wait(qapp, lambda: d.result_round is not None)
+        assert asked.questions == [] and api.calls[0]['output_kg'] == 30.0
 
 
 class TestNotWeighedYet:
