@@ -1,12 +1,12 @@
 # Checks of the LVG ERP fork on pull requests: the same as the "test" and "launcher" jobs of .circleci/config.yml, which builds and
-# releases. The other workflows in this folder are those of upstream Artisan (they run for master only) and are left untouched.
+# releases. The other workflows in this folder are those of upstream Artisan (they run for master, the branch that follows upstream, only) and are left untouched.
 name: LVG quality
 
 on:
   pull_request:
     branches:
       - dev
-      - master
+      - main
 
 permissions:
   contents: read

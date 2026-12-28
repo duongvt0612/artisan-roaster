@@ -3,10 +3,12 @@ version: 2.1
 # Portable Windows build of Artisan (LVG ERP fork) and its release to the ERP, for the self-update (src/erp/updater.py, launcher/).
 #
 #   branch dev    -> context artisan-dev  -> build for the dev ERP        -> release on the dev ERP         (automatic)
-#   branch master -> context artisan-prod -> build for the production ERP -> release on the production ERP  (manual approval)
+#   branch main   -> context artisan-prod -> build for the production ERP -> release on the production ERP  (manual approval)
+#
+# Branch master only follows upstream Artisan: nothing is built from it.
 #
 # Each workflow: test (lint + tests of src/erp, .ci/lvg-check.sh) and launcher (Go, Linux) -> Windows build (PyInstaller onedir + zip)
-# -> upload to the ERP release list as application 'artisan-windows'. A build is made only if the tests pass; on master nothing after
+# -> upload to the ERP release list as application 'artisan-windows'. A build is made only if the tests pass; on main nothing after
 # the tests runs before the approval (a Windows build costs credits). The build number (versionCode) is the pipeline number, so every
 # release is newer than the one before. isForceUpdate is always false on upload; an admin turns it on in the ERP when needed.
 #
@@ -197,23 +199,23 @@ workflows:
     jobs:
       - test:
           name: test_prod
-          filters: { branches: { only: master } }
+          filters: { branches: { only: main } }
       - approve_prod:
           type: approval
           requires: [test_prod]
-          filters: { branches: { only: master } }
+          filters: { branches: { only: main } }
       - launcher:
           name: launcher_prod
           context: [artisan-prod]
           requires: [approve_prod]
-          filters: { branches: { only: master } }
+          filters: { branches: { only: main } }
       - windows_build:
           name: windows_build_prod
           context: [artisan-prod]
           requires: [launcher_prod]
-          filters: { branches: { only: master } }
+          filters: { branches: { only: main } }
       - publish:
           name: publish_prod
           context: [artisan-prod]
           requires: [windows_build_prod]
-          filters: { branches: { only: master } }
+          filters: { branches: { only: main } }

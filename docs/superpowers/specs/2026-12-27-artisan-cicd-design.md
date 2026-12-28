@@ -8,9 +8,9 @@ không được build, và bản production chỉ lên khi chủ repo duyệt.
 ## Luồng
 
 ```text
-PR vào dev / master   GitHub Actions: kiểm tra
+PR vào dev / main     GitHub Actions: kiểm tra
 push dev              CircleCI: kiểm tra -> launcher -> build Windows -> phát hành ERP dev (tự động)
-push master           CircleCI: kiểm tra -> [duyệt tay] -> launcher -> build Windows -> phát hành ERP production
+push main             CircleCI: kiểm tra -> [duyệt tay] -> launcher -> build Windows -> phát hành ERP production
 ```
 
 Bước duyệt đặt trước khi build, như cấu hình hiện tại và như `lvg-erp-mobile`: không duyệt thì không tốn credit
@@ -42,7 +42,7 @@ Rủi ro chấp nhận: lỗi do phần sửa trong `src/artisanlib` gây ra cho
 | File | Việc |
 |---|---|
 | `.circleci/config.yml` | Thêm job `test` (Linux) chạy trước; bỏ `approve_dev`; giữ `approve_prod` |
-| `.github/workflows/lvg-quality.yml` | Mới; chạy khi mở PR vào `dev`, `master`. Không sửa workflow của upstream |
+| `.github/workflows/lvg-quality.yml` | Mới; chạy khi mở PR vào `dev`, `main`. Không sửa workflow của upstream |
 | `.ci/` | Script kiểm tra dùng chung |
 | `src/erp/`, `src/test/unitary/erp/` | Sửa test chập chờn `test_gives_the_roaster_back_once` và 3 cảnh báo pylint |
 | `docs/auto-update.md` | Mục Phát hành |
@@ -66,5 +66,4 @@ Làm xong trước khi merge PR vào `dev`, vì merge sẽ tự phát hành.
 - Merge vào `dev` cho ra một bản trên màn Phiên bản ứng dụng của ERP dev.
 - Một máy Windows cài bản đó rồi tự cập nhật được lên bản kế tiếp.
 
-`master` hiện chưa có mã ERP; phát hành production lần đầu là một bước riêng (merge `dev` vào `master`), ngoài phạm vi
-này.
+Sửa ngày 28/12/2026 theo chủ repo: production build từ `main`; `master` chỉ để đồng bộ từ Artisan gốc, không build.

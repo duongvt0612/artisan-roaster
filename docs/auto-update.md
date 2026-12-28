@@ -34,9 +34,9 @@ Chạy từ mã nguồn hoặc bản portable cũ không có launcher: tự cậ
 ## 3. Phát hành
 
 ```text
-PR vào dev / master   GitHub Actions (.github/workflows/lvg-quality.yml): kiểm tra
+PR vào dev / main     GitHub Actions (.github/workflows/lvg-quality.yml): kiểm tra
 push dev              CircleCI: kiểm tra -> launcher -> build Windows -> phát hành ERP dev (tự động)
-push master           CircleCI: kiểm tra -> duyệt tay (approve_prod) -> launcher -> build Windows -> phát hành ERP production
+push main             CircleCI: kiểm tra -> duyệt tay (approve_prod) -> launcher -> build Windows -> phát hành ERP production
 ```
 
 **Cổng chặn** (`.ci/lvg-check.sh` và test launcher): `go vet`, `go test` của launcher; `ruff`, `pylint`, `pytest` của
@@ -56,7 +56,7 @@ worker kiểm xong. Muốn bắt buộc: bật **Force update** cho bản đó t
 **Không chạy lại (rerun) một pipeline đã phát hành:** số pipeline không đổi nên gửi trùng `versionCode`. ERP xử lý thế nào
 khi trùng chưa được kiểm từ repo này. Muốn phát hành lại thì tạo pipeline mới.
 
-Đồng bộ mã từ Artisan gốc vào `master` cũng tạo một pipeline chờ duyệt: không duyệt thì không có gì được phát hành.
+Nhánh `master` chỉ để đồng bộ mã từ Artisan gốc, CircleCI không build gì từ nhánh này. Bản production đi từ `main`.
 
 ### Cài đặt một lần (làm trước khi merge vào `dev`, vì merge là phát hành)
 
