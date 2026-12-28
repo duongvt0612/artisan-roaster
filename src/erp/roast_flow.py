@@ -33,11 +33,12 @@ from typing import Any, Final, TYPE_CHECKING, cast
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
-from erp import background, batch as erp_batch, device, finish_dialog, roast_files, roasters, rounds, start_dialog, weigh_dialog
+from erp import background, batch as erp_batch, device, finish_dialog, profiles, roast_files, roasters, rounds, start_dialog, weigh_dialog
 from erp.attachments import UploadQueue, Uploader
 from erp.batch import Batch
 from erp.lease import LeaseManager
 from erp.live_stream import LiveStreamer, Sample
+from erp.profiles import StandardProfile
 from erp.rounds import ActiveRound
 
 if TYPE_CHECKING:
@@ -187,6 +188,49 @@ def _apply_started(aw:'ApplicationWindow', command:rounds.RoastCommand, lines:li
         _log.exception(e) # cosmetic: the batch exists on the ERP either way
 
 
+def _load_background(aw:'ApplicationWindow', path:str) -> bool:
+    """Shows the profile at `path` as the background. False if Artisan could not load it.
+
+    The options that take alarms, PID settings or the batch size over from a background are switched off meanwhile: a standard is there to be
+    looked at. It has no alarms, so taking them over would delete those of the operator."""
+    options:list[tuple[Any, str]] = [
+        (aw.qmc, 'loadalarmsfrombackground'), (aw.qmc, 'setBatchSizeFromBackground'),
+        (aw.pidcontrol, 'loadRampSoakFromBackground'), (aw.pidcontrol, 'loadpidfrombackground')]
+    before = [getattr(owner, name) for owner, name in options]
+    try:
+        for owner, name in options:
+            setattr(owner, name, False)
+        aw.deleteBackground() # loadbackground() swallows its errors: only a path that was not there before proves that it worked
+        aw.loadbackground(path)
+    finally:
+        for (owner, name), value in zip(options, before, strict=True):
+            setattr(owner, name, value)
+    if aw.qmc.backgroundpath != path:
+        return False
+    aw.qmc.background = True
+    aw.qmc.timealign(redraw=False)
+    aw.qmc.redraw()
+    return True
+
+
+def _apply_background(aw:'ApplicationWindow', profile:StandardProfile|None) -> None:
+    """The background of the new batch: its standard profile, or none left over from the standard of an earlier batch."""
+    try:
+        if profile is None:
+            # told by the path, not remembered: Artisan loads the last background again when it is opened. His own background stays.
+            if profiles.is_ours(aw.qmc.backgroundpath):
+                aw.deleteBackground()
+                aw.qmc.redraw()
+            return
+        loaded = _load_background(aw, profile.path)
+    except Exception as e: # pylint: disable=broad-except
+        _log.exception(e) # the batch exists on the ERP already: it is roasted either way
+        loaded = profile is None
+    if not loaded:
+        _info(aw, QApplication.translate('ERP', 'Không mở được profile chuẩn.'),
+              QApplication.translate('ERP', 'Mẻ vẫn rang bình thường, không có đường nền.'))
+
+
 def _powder_color(aw:'ApplicationWindow') -> str:
     try:
         value = float(aw.qmc.ground_color)
@@ -231,6 +275,7 @@ def before_start(aw:'ApplicationWindow', lease:LeaseManager|None, *, capacity_kg
         accepted = bool(dialog.exec())
         started, command, lines = dialog.started, dialog.command, dialog.input_lines
         need_login, busy = dialog.need_login, dialog.busy_with_round
+        profile = dialog.profile
     finally:
         dialog.deleteLater()
     if need_login:
@@ -247,6 +292,7 @@ def before_start(aw:'ApplicationWindow', lease:LeaseManager|None, *, capacity_kg
     _flow.linked = None
     _flow.linked_epoch = None
     _apply_started(aw, command, lines, input_kg)
+    _apply_background(aw, profile)
     _changed()
     return True
 
@@ -254,6 +300,10 @@ def before_start(aw:'ApplicationWindow', lease:LeaseManager|None, *, capacity_kg
 def recording_started(aw:'ApplicationWindow') -> None:
     """Called right after Artisan began recording: remembers which recording belongs to the batch."""
     if _flow.batch is not None:
+        try:
+            _set_weight(aw, input_kg=_flow.batch.input_kg) # START resets Artisan, which may take the batch size from the background
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
         _flow.linked = _flow.batch
         _flow.linked_epoch = int(getattr(aw.qmc, 'roastepoch', 0) or 0) or None
         live = _flow.live

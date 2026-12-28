@@ -29,11 +29,12 @@ from typing import Any, Final, TYPE_CHECKING, override
 from PyQt6.QtCore import QObject, QTimer, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QKeySequence, QPalette
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QPushButton, QVBoxLayout, QWidget)
+    QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
 from artisanlib.dialogs import ArtisanDialog
-from erp import device, numfmt, roasters, rounds
+from erp import background, device, numfmt, profiles, roasters, rounds
 from erp.login import build_stylesheet
+from erp.profiles import StandardProfile
 from erp.rounds import RoastCommand, RoundInput, StartedRound
 
 if TYPE_CHECKING:
@@ -152,7 +153,8 @@ class StartRoundDialog(ArtisanDialog):
         'roaster_name', 'capacity_kg', 'max_kg', 'show_empty', 'started', 'command', 'input_lines', 'need_login', 'busy_with_round', 'lease_lost',
         'search_edit', 'refresh_button', 'results', 'statusLabel', 'detail', 'detailTitle', 'inputsBox', 'inputsLayout', 'totalLabel', 'warnLabel', 'errorLabel',
         'start_button', 'cancel_button', 'busy', '_api', '_equipment_id', '_session_id', '_version', '_bridge', '_timer', '_seq', '_spins',
-        '_commands', '_wanted_id', '_debounce_ms', '_pending',
+        '_commands', '_wanted_id', '_debounce_ms', '_pending', 'profile', 'profileLabel', 'skip_profile_button', '_fetch_profile', '_profile_seq',
+        '_profile_item', '_profile_answer', '_profile_failed', '_waiting', '_chosen_profile',
     ]
 
     def __init__(
@@ -168,6 +170,7 @@ class StartRoundDialog(ArtisanDialog):
         api:Any = rounds,
         session_id:str|None = None,
         debounce_ms:int = SEARCH_DEBOUNCE_MS,
+        fetch_profile:Callable[[str, str], StandardProfile] = profiles.fetch,
     ) -> None:
         super().__init__(parent, aw)
         # the results are read after exec() returned
@@ -179,6 +182,7 @@ class StartRoundDialog(ArtisanDialog):
         self.started:StartedRound|None = None             # set once the ERP accepted the batch
         self.command:RoastCommand|None = None             # the command of that batch
         self.input_lines:list[tuple[RoundInput, float]] = []  # what was declared: (green coffee, kg)
+        self.profile:StandardProfile|None = None          # the standard profile to show behind the batch (READY), None to roast without one
         self.need_login:bool = False
         self.busy_with_round:bool = False                 # the roaster already has an unfinished batch
         self.lease_lost:bool = False                      # this session does not hold the roaster any more
@@ -193,6 +197,13 @@ class StartRoundDialog(ArtisanDialog):
         self._wanted_id:str|None = None
         self._pending:tuple[RoastCommand, list[tuple[RoundInput, float]]]|None = None
         self._debounce_ms:int = debounce_ms
+        self._fetch_profile:Callable[[str, str], StandardProfile] = fetch_profile
+        self._profile_seq:int = 0                         # the last question to the ERP; answers to older ones are dropped
+        self._profile_item:str = ''                       # the item it was asked for ('': ask again, even for the same item)
+        self._profile_answer:StandardProfile|None = None  # None while the answer is awaited (or if it failed, or nothing is chosen)
+        self._profile_failed:bool = False
+        self._waiting:bool = False                        # START was pressed before the profile was there
+        self._chosen_profile:StandardProfile|None = None  # what the batch that is being started will be roasted with
         self._bridge:_Bridge = _Bridge(self)
         self._bridge.done.connect(self._on_done)
 
@@ -222,7 +233,7 @@ class StartRoundDialog(ArtisanDialog):
         self.refresh_button.setShortcut(QKeySequence(Qt.Key.Key_F5))
         self.refresh_button.setToolTip(QApplication.translate('ERP', 'Tải lại danh sách lệnh sản xuất từ ERP (F5)'))
         self.refresh_button.setAccessibleName(QApplication.translate('ERP', 'Làm mới danh sách lệnh sản xuất'))
-        self.refresh_button.clicked.connect(self._search_now)
+        self.refresh_button.clicked.connect(self._refresh)
         search_row = QHBoxLayout()
         search_row.setContentsMargins(0, 0, 0, 0)
         search_row.setSpacing(8)
@@ -250,6 +261,21 @@ class StartRoundDialog(ArtisanDialog):
         self.detailTitle = QLabel('')
         self.detailTitle.setObjectName('erpSection')
         self.detailTitle.setWordWrap(True)
+        self.profileLabel = QLabel('')
+        self.profileLabel.setObjectName('erpHint')
+        self.profileLabel.setWordWrap(True)
+        self.profileLabel.setVisible(False)
+        self.skip_profile_button = QPushButton(QApplication.translate('ERP', 'Bỏ chờ'))
+        self.skip_profile_button.setObjectName('erpRefresh')
+        self.skip_profile_button.setAutoDefault(False)
+        self.skip_profile_button.setToolTip(QApplication.translate('ERP', 'Không chờ profile chuẩn từ ERP nữa'))
+        self.skip_profile_button.setVisible(False)
+        self.skip_profile_button.clicked.connect(self._stop_waiting)
+        profile_row = QHBoxLayout()
+        profile_row.setContentsMargins(0, 0, 0, 0)
+        profile_row.setSpacing(8)
+        profile_row.addWidget(self.profileLabel, 1)
+        profile_row.addWidget(self.skip_profile_button)
         beans = QLabel(QApplication.translate('ERP', 'Cà phê nhân đưa vào mẻ này'))
         beans.setObjectName('erpFieldLabel')
         self.inputsBox = QWidget()
@@ -266,6 +292,7 @@ class StartRoundDialog(ArtisanDialog):
         detail_layout.setContentsMargins(0, 0, 0, 0)
         detail_layout.setSpacing(6)
         detail_layout.addWidget(self.detailTitle)
+        detail_layout.addLayout(profile_row)
         detail_layout.addWidget(beans)
         detail_layout.addWidget(self.inputsBox)
         detail_layout.addWidget(self.totalLabel)
@@ -357,12 +384,20 @@ class StartRoundDialog(ArtisanDialog):
         include_empty = self.show_empty.isChecked()
         self._run('search', seq, lambda: self._api.search_commands(query, SEARCH_LIMIT, include_empty=include_empty))
 
+    @pyqtSlot()
+    def _refresh(self) -> None:
+        self._profile_item = '' # a profile may have been added on the ERP meanwhile
+        self._search_now()
+
     @pyqtSlot(str, int, object, object)
     def _on_done(self, kind:str, seq:int, result:Any, error:Any) -> None:
         if kind == 'search':
             if seq != self._seq:
                 return # a newer search is on its way: this answer is stale
             self._on_searched(result, error)
+        elif kind == 'profile':
+            if seq == self._profile_seq:
+                self._on_profile(result, error)
         elif kind == 'start':
             self._on_started(result, error)
 
@@ -430,6 +465,7 @@ class StartRoundDialog(ArtisanDialog):
     @pyqtSlot()
     def _on_selected(self) -> None:
         c = self.command_selected()
+        self._ask_for_profile(c)
         previous = {i.inventory_id: spin.value() for i, spin in self._spins}
         self._spins = []
         while self.inputsLayout.count():
@@ -510,6 +546,93 @@ class StartRoundDialog(ArtisanDialog):
     def _update_buttons(self) -> None:
         self.start_button.setEnabled(not self.busy and self.command_selected() is not None and self.total_kg() > 0 and not self.over_max())
 
+    # ----- the standard profile --------------------------------------------------------------------------------------------
+
+    def _ask_for_profile(self, c:RoastCommand|None) -> None:
+        """Asks the ERP for the standard profile of what `c` produces, unless that is known (or on its way) already."""
+        if self._waiting:
+            return # START was pressed: the profile of that command is what counts, whatever a late search brings
+        item = c.output_inventory_id if c is not None else ''
+        if item and item == self._profile_item:
+            return
+        self._profile_seq += 1
+        self._profile_item = item
+        self._profile_failed = False
+        # an ERP that does not send the item does not know standard profiles either
+        self._profile_answer = None if item else StandardProfile(profiles.UNSUPPORTED)
+        self._show_profile(c)
+        if item:
+            self._run('profile', self._profile_seq, lambda: self._fetch_profile(self._equipment_id, item))
+
+    def _on_profile(self, answer:Any, error:Any) -> None:
+        if isinstance(error, roasters.SessionExpired):
+            self._show_error(error)
+            return
+        if error is not None:
+            _log.info('no standard profile from the ERP: %s', error)
+        self._profile_answer = answer
+        self._profile_failed = error is not None
+        self._show_profile(self._pending[0] if self._waiting and self._pending is not None else self.command_selected())
+        if self._waiting:
+            self._end_waiting()
+            self._proceed()
+
+    def _profile_text(self, c:RoastCommand) -> str:
+        """What there is to say about the standard profile ('' if nothing)."""
+        if self._profile_failed:
+            return QApplication.translate('ERP', 'Không lấy được profile từ ERP.')
+        answer = self._profile_answer
+        if answer is None:
+            return QApplication.translate('ERP', 'Đang lấy profile chuẩn…')
+        code = c.output_code or c.output_name
+        if answer.status == profiles.READY:
+            return QApplication.translate('ERP', 'Profile chuẩn: bản {0} · {1}').format(answer.version, self.roaster_name)
+        if answer.status == profiles.NOT_CONFIGURED:
+            return QApplication.translate('ERP', 'Mã {0} chưa có profile cho {1}.').format(code, self.roaster_name)
+        if answer.status == profiles.NO_FILE:
+            return QApplication.translate('ERP', 'Mã {0} có chỉ số chuẩn cho {1} nhưng không có đường cong.').format(code, self.roaster_name)
+        return ''
+
+    def _needs_answer(self) -> bool:
+        """There is no curve to roast by, and the operator should know before the batch exists."""
+        return self._profile_failed or (self._profile_answer is not None and self._profile_answer.status in {profiles.NOT_CONFIGURED, profiles.NO_FILE})
+
+    def _show_profile(self, c:RoastCommand|None) -> None:
+        text = self._profile_text(c) if c is not None else ''
+        self.profileLabel.setText(text)
+        self.profileLabel.setObjectName('erpWarn' if self._needs_answer() else 'erpHint')
+        style = self.profileLabel.style()
+        if style is not None:  # the colour follows the object name
+            style.unpolish(self.profileLabel)
+            style.polish(self.profileLabel)
+        self.profileLabel.setVisible(bool(text))
+
+    def _end_waiting(self) -> None:
+        self._waiting = False
+        self.skip_profile_button.setVisible(False)
+
+    @pyqtSlot()
+    def _stop_waiting(self) -> None:
+        if not self._waiting:
+            return
+        self._profile_seq += 1 # the answer is not wanted any more
+        self._on_profile(None, background.Cancelled())
+
+    def _ask_profile(self, text:str, labels:list[str]) -> int:
+        """A question with one button per label; the index of the clicked one, -1 if the box was closed otherwise (replaced in tests)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle('ERP')
+        box.setText(text)
+        box.setInformativeText(QApplication.translate('ERP', 'Nếu vẫn rang, mẻ này không có đường chuẩn để theo.'))
+        buttons = [box.addButton(label, QMessageBox.ButtonRole.RejectRole if i == len(labels) - 1 else QMessageBox.ButtonRole.ActionRole)
+                   for i, label in enumerate(labels)]
+        box.setDefaultButton(buttons[-1]) # a stray Enter must not start a batch
+        box.setEscapeButton(buttons[-1])
+        box.exec()
+        clicked = box.clickedButton()
+        return buttons.index(clicked) if clicked in buttons else -1
+
     # ----- start -----------------------------------------------------------------------------------------------------------
 
     def show_error(self, text:str) -> None:
@@ -554,9 +677,41 @@ class StartRoundDialog(ArtisanDialog):
         if self.busy or c is None or not lines or self.over_max():
             return
         self.show_error('')
-        self._set_busy(True)
-        self.start_button.setText(QApplication.translate('ERP', 'Đang bắt đầu…'))
         self._pending = (c, lines)
+        self._proceed()
+
+    def _proceed(self) -> None:
+        """START was pressed for `_pending`: the batch is only made once it is settled which profile it is roasted by."""
+        if self._pending is None:
+            return
+        c = self._pending[0]
+        self._set_busy(True)
+        if self._profile_answer is None and not self._profile_failed:
+            self._waiting = True
+            self.skip_profile_button.setVisible(True)
+            return
+        self._chosen_profile = self._profile_answer if self._profile_answer is not None and self._profile_answer.status == profiles.READY else None
+        if self._needs_answer():
+            retry = [QApplication.translate('ERP', 'Thử lại')] if self._profile_failed else []
+            labels = [*retry, QApplication.translate('ERP', 'Vẫn rang'), QApplication.translate('ERP', 'Chọn lệnh khác')]
+            choice = self._ask_profile(self._profile_text(c), labels)
+            if retry and choice == 0:
+                self._profile_item = ''
+                self._ask_for_profile(c)
+                self._proceed()
+                return
+            if choice != len(retry): # not "roast anyway"
+                self._pending = None
+                self._set_busy(False)
+                self.results.setFocus()
+                return
+        self._start_round()
+
+    def _start_round(self) -> None:
+        if self._pending is None:
+            return
+        c, lines = self._pending
+        self.start_button.setText(QApplication.translate('ERP', 'Đang bắt đầu…'))
         self._run('start', 0, lambda: self._api.start_round(
             equipment_id=self._equipment_id, session_id=self._session_id, version=self._version, command_id=c.command_id,
             step_number=c.step_number, inputs=[(inp.inventory_id, kg) for inp, kg in lines]))
@@ -572,12 +727,15 @@ class StartRoundDialog(ArtisanDialog):
             return
         if self._pending is not None:
             self.command, self.input_lines = self._pending
+        self.profile = self._chosen_profile
         self.started = started
         self.accept()
 
     @override
     def reject(self) -> None:
         self._timer.stop()
+        self._profile_seq += 1 # a profile that arrives now must not start a batch
+        self._end_waiting()
         super().reject()
 
     @override
